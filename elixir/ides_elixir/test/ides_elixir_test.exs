@@ -1,7 +1,66 @@
 defmodule IdesElixirTest do
   use ExUnit.Case, async: true
 
-  test "the test suite runs" do
-    assert true
+  @supervisor_source """
+  defmodule Test.Sup do
+    use Supervisor
+
+    def start_link(init_arg) do
+      Supervisor.start_link(__MODULE__, init_arg, name: __MODULE__)
+    end
+
+    @impl true
+    def init(_init_arg) do
+      children = [
+        {Test.Worker, [port: 4000]},
+        Supervisor.child_spec({Test.Server, []}, id: :server, restart: :transient),
+        %{id: :cache, start: {Cache, :start_link, []}, restart: :permanent, type: :worker}
+      ]
+
+      Supervisor.init(children, strategy: :one_for_all, max_restarts: 5, max_seconds: 60)
+    end
+  end
+  """
+
+  test "parse_source/1 extracts sup flags and children" do
+    assert {:ok, result} = IdesElixir.parse_source(@supervisor_source)
+    assert result.sup_flags == %{strategy: :one_for_all, intensity: 5, period: 60}
+
+    assert result.children == [
+             %{
+               id: Test.Worker,
+               start: {Test.Worker, :start_link, [[port: 4000]]},
+               restart: :permanent,
+               type: :worker
+             },
+             %{
+               id: :server,
+               start: {Test.Server, :start_link, [[]]},
+               restart: :transient,
+               type: :worker
+             },
+             %{
+               id: :cache,
+               start: {Cache, :start_link, []},
+               restart: :permanent,
+               type: :worker
+             }
+           ]
+  end
+
+  test "parse_source/1 accepts a file path" do
+    path = Path.join(System.tmp_dir!(), "ides_api_test_#{System.unique_integer([:positive])}.ex")
+    File.write!(path, @supervisor_source)
+    on_exit(fn -> File.rm!(path) end)
+
+    assert {:ok, result} = IdesElixir.parse_source(path)
+    assert result.sup_flags.strategy == :one_for_all
+  end
+
+  test "parse_source/1 propagates errors" do
+    assert {:error, :no_defmodule} = IdesElixir.parse_source("x = 1")
+
+    assert {:error, :not_a_supervisor} =
+             IdesElixir.parse_source("defmodule X.Worker do\n  use GenServer\nend")
   end
 end
