@@ -1,5 +1,6 @@
 [tools]
 erlang = "28"
+elixir = "1.20.2-otp-28"
 java = "latest"
 "github:WhatsApp/erlang-language-platform" = "latest"
 rebar = "latest"
@@ -31,3 +32,11 @@ run = "rebar3 eunit"
 dir = "examples/demo_app/"
 run = "rebar3 ct"
 wait_for = ["build", "test:unit"]
+
+[tasks."elixir:test"]
+dir = "elixir/ides_elixir/"
+run = "mix test"
+
+[tasks."elixir:format"]
+dir = "elixir/ides_elixir/"
+run = "mix format --check-formatted"
