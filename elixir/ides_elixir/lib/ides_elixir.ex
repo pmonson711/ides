@@ -16,4 +16,10 @@ defmodule IdesElixir do
       IdesElixir.Parser.parse(module_info)
     end
   end
+
+  def parse_beam(path) do
+    with {:ok, module_info} <- IdesElixir.BeamReader.read(path) do
+      IdesElixir.Parser.parse(module_info)
+    end
+  end
 end
