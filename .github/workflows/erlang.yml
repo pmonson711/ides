@@ -32,3 +32,27 @@ jobs:
     - name: Run Examples
       working-directory: ./examples/demo_app/
       run: rebar3 ct
+
+  elixir:
+    runs-on: ubuntu-latest
+
+    container:
+      image: erlang:28
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: erlef/setup-beam@v1
+      with:
+        elixir-version: 1.20.2
+        otp-version: 28
+    - name: Install deps
+      working-directory: ./elixir/ides_elixir/
+      run: mix deps.get
+    - name: Run tests
+      working-directory: ./elixir/ides_elixir/
+      run: mix test
+    - name: Format check
+      working-directory: ./elixir/ides_elixir/
+      run: mix format --check-formatted
