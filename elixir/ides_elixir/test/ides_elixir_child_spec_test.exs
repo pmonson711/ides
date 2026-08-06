@@ -155,4 +155,54 @@ defmodule IdesElixir.ChildSpecTest do
       assert ChildSpec.resolve({:child_spec, [], nil}, %{}) == {:error, :dynamic_child_spec}
     end
   end
+
+  describe "unresolvable child components" do
+    test "returns dynamic_child_spec when {Module, arg} arg is a variable" do
+      child = {{:__aliases__, [], [:Leak, :Worker]}, {:opts, [], nil}}
+      assert ChildSpec.resolve(child, %{}) == {:error, :dynamic_child_spec}
+    end
+
+    test "returns dynamic_child_spec when beam-form {Module, arg} arg is a variable" do
+      child = {Leak.Worker, {:opts, [], nil}}
+      assert ChildSpec.resolve(child, %{}) == {:error, :dynamic_child_spec}
+    end
+
+    test "returns dynamic_child_spec when {Module, arg, opts} arg is a variable" do
+      child = {:{}, [], [{:__aliases__, [], [:Leak, :Worker]}, {:opts, [], nil}, []]}
+      assert ChildSpec.resolve(child, %{}) == {:error, :dynamic_child_spec}
+    end
+
+    test "returns dynamic_child_spec when a map id is a variable" do
+      child = {:%{}, [], [id: {:my_id, [], nil}, start: {:{}, [], [Cache, :start_link, []]}]}
+      assert ChildSpec.resolve(child, %{}) == {:error, :dynamic_child_spec}
+    end
+
+    test "returns dynamic_child_spec when a map start args are a variable" do
+      child = {:%{}, [], [id: :cache, start: {:{}, [], [Cache, :start_link, {:args, [], nil}]}]}
+      assert ChildSpec.resolve(child, %{}) == {:error, :dynamic_child_spec}
+    end
+
+    test "returns dynamic_child_spec when a 6-tuple restart is a variable" do
+      child =
+        {:{}, [],
+         [
+           :my_worker,
+           {:{}, [], [Test.Worker, :start_link, []]},
+           {:restart, [], nil},
+           5000,
+           :worker,
+           [Test.Worker]
+         ]}
+
+      assert ChildSpec.resolve(child, %{}) == {:error, :dynamic_child_spec}
+    end
+
+    test "returns dynamic_child_spec when a child_spec/2 override id is a variable" do
+      child =
+        {{:., [], [{:__aliases__, [], [:Supervisor]}, :child_spec]}, [],
+         [{{:__aliases__, [], [:Test, :Server]}, []}, [id: {:server, [], nil}]]}
+
+      assert ChildSpec.resolve(child, %{}) == {:error, :dynamic_child_spec}
+    end
+  end
 end

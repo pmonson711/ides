@@ -66,6 +66,22 @@ defmodule IdesElixirTest do
              IdesElixir.parse_source("defmodule X.Worker do\n  use GenServer\nend")
   end
 
+  test "parse_source/1 returns dynamic_child_spec when a child arg is a binding" do
+    source = """
+    defmodule Test.DynamicChild do
+      use Supervisor
+
+      def init(_arg) do
+        opts = [port: 4000]
+        children = [{Test.DynamicWorker, opts}]
+        Supervisor.init(children, strategy: :one_for_one)
+      end
+    end
+    """
+
+    assert {:error, :dynamic_child_spec} = IdesElixir.parse_source(source)
+  end
+
   test "parse_beam/1 extracts sup flags and children from a compiled module" do
     source = """
     defmodule Test.BeamSup do
