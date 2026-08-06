@@ -1,6 +1,8 @@
 defmodule IdesElixirTest do
   use ExUnit.Case, async: true
 
+  Code.compiler_options(debug_info: true)
+
   @supervisor_source """
   defmodule Test.Sup do
     use Supervisor
@@ -99,33 +101,27 @@ defmodule IdesElixirTest do
     end
     """
 
-    previous = Code.compiler_options(debug_info: true)
+    [{_mod, binary} | _] = Code.compile_string(source, "beam_api_sup")
+    path = Path.join(System.tmp_dir!(), "beam_api_#{System.unique_integer([:positive])}.beam")
+    File.write!(path, binary)
+    on_exit(fn -> File.rm!(path) end)
 
-    try do
-      [{_mod, binary} | _] = Code.compile_string(source, "beam_api_sup")
-      path = Path.join(System.tmp_dir!(), "beam_api_#{System.unique_integer([:positive])}.beam")
-      File.write!(path, binary)
-      on_exit(fn -> File.rm!(path) end)
+    assert {:ok, result} = IdesElixir.parse_beam(path)
+    assert result.sup_flags == %{strategy: :rest_for_one, intensity: 1, period: 30}
 
-      assert {:ok, result} = IdesElixir.parse_beam(path)
-      assert result.sup_flags == %{strategy: :rest_for_one, intensity: 1, period: 30}
-
-      assert result.children == [
-               %{
-                 id: Test.BeamWorker,
-                 start: {Test.BeamWorker, :start_link, [[port: 4000]]},
-                 restart: :permanent,
-                 type: :worker
-               },
-               %{
-                 id: :server,
-                 start: {Test.BeamServer, :start_link, [[]]},
-                 restart: :transient,
-                 type: :worker
-               }
-             ]
-    after
-      Code.compiler_options(previous)
-    end
+    assert result.children == [
+             %{
+               id: Test.BeamWorker,
+               start: {Test.BeamWorker, :start_link, [[port: 4000]]},
+               restart: :permanent,
+               type: :worker
+             },
+             %{
+               id: :server,
+               start: {Test.BeamServer, :start_link, [[]]},
+               restart: :transient,
+               type: :worker
+             }
+           ]
   end
 end

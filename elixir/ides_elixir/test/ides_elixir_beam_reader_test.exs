@@ -1,20 +1,16 @@
 defmodule IdesElixir.BeamReaderTest do
   use ExUnit.Case, async: true
 
+  Code.compiler_options(debug_info: true)
+
   alias IdesElixir.BeamReader
 
   defp compile_to_beam(source, name) do
-    previous = Code.compiler_options(debug_info: true)
-
-    try do
-      [{_mod, binary} | _] = Code.compile_string(source, name)
-      path = Path.join(System.tmp_dir!(), "#{name}_#{System.unique_integer([:positive])}.beam")
-      File.write!(path, binary)
-      on_exit(fn -> File.rm!(path) end)
-      path
-    after
-      Code.compiler_options(previous)
-    end
+    [{_mod, binary} | _] = Code.compile_string(source, name)
+    path = Path.join(System.tmp_dir!(), "#{name}_#{System.unique_integer([:positive])}.beam")
+    File.write!(path, binary)
+    on_exit(fn -> File.rm!(path) end)
+    path
   end
 
   @supervisor_source """
