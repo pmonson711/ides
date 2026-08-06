@@ -1,5 +1,14 @@
 defmodule DemoApp do
+  use Application
   use Supervisor
+
+  @impl true
+  def start(_type, _args) do
+    start_link([])
+  end
+
+  @impl true
+  def stop(_state), do: :ok
 
   def start_link(init_arg) do
     Supervisor.start_link(__MODULE__, init_arg, name: __MODULE__)
