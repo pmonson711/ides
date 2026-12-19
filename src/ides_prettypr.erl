@@ -108,6 +108,8 @@ format_children(TargetPid, Line, [Child | Rest], Depth) ->
     format_children(TargetPid, prettypr:above(Line, ChildDoc), Rest, Depth).
 
 -spec line_prefix(TargetPid :: pid(), Pid :: pid(), Depth :: non_neg_integer()) -> string().
+line_prefix(TargetPid, TargetPid, 0) ->
+    "* ";
 line_prefix(_TargetPid, _Pid, 0) ->
     "";
 line_prefix(TargetPid, Pid, Depth) ->
@@ -128,6 +130,6 @@ intensity_suffix(Pid) ->
     case ides_march:intensity_info(Pid) of
         {ok, #{max_restarts := MaxR, max_period := MaxT, current_count := Count}} ->
             io_lib:format(", ~p/~p in ~ps", [Count, MaxR, MaxT]);
-        {ok, #{max_restarts := MaxR, max_period := MaxT}} ->
-            io_lib:format(", max ~p/~ps", [MaxR, MaxT])
+        {error, _} ->
+            ""
     end.

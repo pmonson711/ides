@@ -2,9 +2,6 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
-smoke_test() ->
-    ?assertEqual(1, 1).
-
 exports_test() ->
     Expected = [
         {affected_siblings, 1},
@@ -14,11 +11,11 @@ exports_test() ->
         {format_init_analysis, 1},
         {format_pretty, 2},
         {init_analysis, 1},
+        {intensity_info, 1},
         {kill_graph, 1},
         {kill_graph_detail, 1},
         {link_info, 1},
         {monitor_info, 1},
-        {intensity_info, 1},
         {print, 2},
         {print_detail, 3},
         {print_init_analysis, 1},
@@ -26,670 +23,694 @@ exports_test() ->
         {should_restart, 2}
     ],
     Exports = [E || {Name, _} = E <- ides:module_info(exports), Name =/= module_info],
-    ?assertEqual(
-        lists:sort(Expected),
-        lists:sort(Exports)
-    ).
+    ?assertEqual(lists:sort(Expected), lists:sort(Exports)).
+
+%% --- Pure formatting (dead pids must not invent an intensity policy) ---
 
 format_one_for_one_test() ->
-    TargetPid = p2(),
+    Target = dead_pid(),
     Tree = #{
         name => "my_sup",
-        pid => p1(),
+        pid => dead_pid(),
         type => supervisor,
         strategy => one_for_one,
         children => [
-            #{name => "my_server", pid => p1(), type => worker, restart_type => permanent},
-            #{name => "my_statem", pid => TargetPid, type => worker, restart_type => transient}
+            #{name => "my_server", pid => dead_pid(), type => worker, restart_type => permanent},
+            #{name => "my_statem", pid => Target, type => worker, restart_type => transient}
         ]
     },
-    ?assertEqual(
-        "my_sup (one_for_one, max 1/5s)\n"
+    Expected =
+        "my_sup (one_for_one)\n"
         "    my_server (permanent)\n"
         "  * my_statem (transient)\n",
-        lists:flatten(ides:format(TargetPid, Tree))
-    ).
+    ?assertEqual(Expected, lists:flatten(ides:format(Target, Tree))),
+    ?assertEqual(Expected, lists:flatten(ides:format_pretty(Target, Tree))).
 
-format_one_for_all_test() ->
-    TargetPid = p2(),
-    Tree = #{
-        name => "my_sup",
-        pid => p1(),
-        type => supervisor,
-        strategy => one_for_all,
-        children => [
-            #{name => "worker_1", pid => p1(), type => worker, restart_type => permanent},
-            #{name => "worker_2", pid => TargetPid, type => worker, restart_type => permanent},
-            #{name => "cache", pid => p3(), type => worker, restart_type => temporary}
-        ]
-    },
-    ?assertEqual(
-        "my_sup (one_for_all, max 1/5s)\n"
-        "    worker_1 (permanent)\n"
-        "  * worker_2 (permanent)\n"
-        "    cache (temporary)\n",
-        lists:flatten(ides:format(TargetPid, Tree))
-    ).
-
-format_rest_for_one_test() ->
-    TargetPid = p2(),
-    Tree = #{
-        name => "my_sup",
-        pid => p1(),
-        type => supervisor,
-        strategy => rest_for_one,
-        children => [
-            #{name => "startup", pid => p1(), type => worker, restart_type => permanent},
-            #{name => "process", pid => TargetPid, type => worker, restart_type => permanent},
-            #{name => "cleanup", pid => p3(), type => worker, restart_type => permanent}
-        ]
-    },
-    ?assertEqual(
-        "my_sup (rest_for_one, max 1/5s)\n"
-        "    startup (permanent)\n"
-        "  * process (permanent)\n"
-        "    cleanup (permanent)\n",
-        lists:flatten(ides:format(TargetPid, Tree))
-    ).
-
-format_simple_one_for_one_test() ->
-    TargetPid = p2(),
-    Tree = #{
-        name => "pool_sup",
-        pid => p1(),
-        type => supervisor,
-        strategy => simple_one_for_one,
-        children => [
-            #{name => "handler_1", pid => p1(), type => worker, restart_type => permanent},
-            #{name => "handler_2", pid => TargetPid, type => worker, restart_type => permanent}
-        ]
-    },
-    ?assertEqual(
-        "pool_sup (simple_one_for_one, max 1/5s)\n"
-        "    handler_1 (permanent)\n"
-        "  * handler_2 (permanent)\n",
-        lists:flatten(ides:format(TargetPid, Tree))
-    ).
-
-format_nested_test() ->
-    TargetPid = p2(),
+format_nested_and_temporary_test() ->
+    Target = dead_pid(),
     Tree = #{
         name => "app_sup",
-        pid => p1(),
+        pid => dead_pid(),
         type => supervisor,
         strategy => one_for_one,
         children => [
             #{
                 name => "sup1",
-                pid => p3(),
+                pid => dead_pid(),
                 type => supervisor,
                 strategy => one_for_all,
                 restart_type => permanent,
                 children => [
-                    #{name => "worker_1", pid => p1(), type => worker, restart_type => permanent},
                     #{
-                        name => "worker_2",
-                        pid => TargetPid,
+                        name => "worker_1",
+                        pid => dead_pid(),
                         type => worker,
                         restart_type => permanent
-                    }
+                    },
+                    #{name => "worker_2", pid => Target, type => worker, restart_type => temporary}
                 ]
             }
         ]
     },
     ?assertEqual(
-        "app_sup (one_for_one, max 1/5s)\n"
-        "    sup1 (one_for_all, permanent, max 1/5s)\n"
+        "app_sup (one_for_one)\n"
+        "    sup1 (one_for_all, permanent)\n"
         "        worker_1 (permanent)\n"
-        "      * worker_2 (permanent)\n",
-        lists:flatten(ides:format(TargetPid, Tree))
+        "      * worker_2 (temporary)\n",
+        lists:flatten(ides:format(Target, Tree))
     ).
 
-format_returns_iolist_test() ->
-    Target = spawn(fun() -> ok end),
+format_root_target_test() ->
+    Root = dead_pid(),
     Tree = #{
-        name => "s",
-        pid => spawn(fun() -> ok end),
+        name => "root_sup", pid => Root, type => supervisor, strategy => one_for_one, children => []
+    },
+    ?assertEqual("* root_sup (one_for_one)\n", lists:flatten(ides:format(Root, Tree))),
+    ?assertEqual("* root_sup (one_for_one)\n", lists:flatten(ides:format_pretty(Root, Tree))).
+
+format_detail_empty_test() ->
+    {Target, Tree} = detail_tree(),
+    ?assertEqual(
+        "detail_sup (one_for_one)\n"
+        "  * detail_worker (permanent)\n"
+        "\n"
+        "Kill Graph:\n"
+        "  (none)\n",
+        lists:flatten(ides:format_detail(Target, Tree, []))
+    ).
+
+format_detail_one_of_each_source_test() ->
+    {Target, Tree} = detail_tree(),
+    Ancestor = list_to_pid("<0.9001.0>"),
+    Sibling = list_to_pid("<0.9002.0>"),
+    Link = list_to_pid("<0.9003.0>"),
+    Monitor = {registered_worker, 'node@example'},
+    Sources = [{monitor, Monitor}, {link, Link}, {sibling, Sibling}, {ancestor, Ancestor}],
+    Expected = lists:flatten(
+        io_lib:format(
+            "detail_sup (one_for_one)~n"
+            "  * detail_worker (permanent)~n"
+            "~nKill Graph:~n"
+            "  ancestors: ~p~n"
+            "  siblings : ~p~n"
+            "  links    : ~p~n"
+            "  monitors : ~p~n",
+            [Ancestor, Sibling, Link, Monitor]
+        )
+    ),
+    ?assertEqual(Expected, lists:flatten(ides:format_detail(Target, Tree, Sources))).
+
+format_detail_duplicates_overlap_and_group_order_test() ->
+    {Target, Tree} = detail_tree(),
+    P = list_to_pid("<0.9010.0>"),
+    Q = list_to_pid("<0.9011.0>"),
+    %% Deliberately interleave groups, repeat sources, and use one pid under
+    %% every mechanism. Formatting groups and sorts each mechanism but does
+    %% not erase either repetitions or cross-mechanism overlap.
+    Sources = [
+        {monitor, P},
+        {link, P},
+        {ancestor, Q},
+        {sibling, P},
+        {ancestor, P},
+        {link, P},
+        {monitor, P}
+    ],
+    Expected = lists:flatten(
+        io_lib:format(
+            "detail_sup (one_for_one)~n"
+            "  * detail_worker (permanent)~n"
+            "~nKill Graph:~n"
+            "  ancestors: ~p, ~p~n"
+            "  siblings : ~p~n"
+            "  links    : ~p, ~p~n"
+            "  monitors : ~p, ~p~n",
+            [P, Q, P, P, P, P, P]
+        )
+    ),
+    ?assertEqual(Expected, lists:flatten(ides:format_detail(Target, Tree, Sources))).
+
+detail_tree() ->
+    Target = dead_pid(),
+    Tree = #{
+        name => "detail_sup",
+        pid => dead_pid(),
         type => supervisor,
         strategy => one_for_one,
-        children => []
-    },
-    IoList = ides:format(Target, Tree),
-    ?assert(is_list(IoList) orelse is_binary(IoList)),
-    ?assert(is_list(lists:flatten(IoList))).
-
-ancestors_no_proc_lib_test() ->
-    Pid = spawn(fun() -> timer:sleep(1000) end),
-    ?assertMatch({error, _}, ides:ancestors(Pid)),
-    exit(Pid, kill).
-
-ancestors_dead_process_test() ->
-    Pid = spawn(fun() -> ok end),
-    timer:sleep(10),
-    ?assertMatch({error, _}, ides:ancestors(Pid)).
-
-ancestors_one_for_one_integration_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => worker_a,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                },
-                #{
-                    id => worker_b,
-                    start => {ides_test_sup, start_child, []},
-                    restart => transient,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_o4o, one_for_one, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) ->
-            exit(SupPid, shutdown)
-        end,
-        fun(SupPid) ->
-            ?_test(assert_o4o_ancestors_integration(SupPid))
-        end}.
-
-%% --- TLA+ property tests ---
-
-should_restart_integration_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => perm_child,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                },
-                #{
-                    id => trans_child,
-                    start => {ides_test_sup, start_child, []},
-                    restart => transient,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                },
-                #{
-                    id => temp_child,
-                    start => {ides_test_sup, start_child, []},
-                    restart => temporary,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_sr, one_for_one, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_should_restart_integration(SupPid))
-        end}.
-
-kill_graph_integration_test_() ->
-    {setup, fun() -> start_ab_sup(test_kg, one_for_one) end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_kill_graph_integration(SupPid))
-        end}.
-
-kill_graph_one_for_all_integration_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => child_x,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                },
-                #{
-                    id => child_y,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_kga, one_for_all, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_kill_graph_o4a_integration(SupPid))
-        end}.
-
-affected_siblings_integration_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => child1,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                },
-                #{
-                    id => child2,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_as, one_for_one, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_affected_siblings_integration(SupPid))
-        end}.
-
-affected_siblings_one_for_all_integration_test_() ->
-    {setup, fun() -> start_ab_sup(test_as2, one_for_all) end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_affected_siblings_o4a_integration(SupPid))
-        end}.
-
-%% --- Link and monitor tests ---
-
-link_info_alive_self_test() ->
-    {ok, #{links := Links, traps_exits := Traps}} = ides:link_info(self()),
-    ?assert(is_list(Links)),
-    ?assertNot(lists:member(self(), Links)),
-    ?assert(is_boolean(Traps)).
-
-link_info_dead_process_test() ->
-    Pid = spawn(fun() -> ok end),
-    timer:sleep(10),
-    ?assertMatch({error, _}, ides:link_info(Pid)).
-
-monitor_info_alive_self_test() ->
-    {ok, #{monitors := Monitors, monitored_by := MonitoredBy}} = ides:monitor_info(self()),
-    ?assert(is_list(Monitors)),
-    ?assert(is_list(MonitoredBy)).
-
-monitor_info_dead_process_test() ->
-    Pid = spawn(fun() -> ok end),
-    timer:sleep(10),
-    ?assertMatch({error, _}, ides:monitor_info(Pid)).
-
-kill_graph_detail_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => child1,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_kgd, one_for_one, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_kill_graph_detail_integration(SupPid))
-        end}.
-
-kill_graph_includes_links_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => child_a,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_kgl, one_for_one, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_kill_graph_links_integration(SupPid))
-        end}.
-
-%% --- Intensity info tests ---
-
-intensity_info_integration_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => worker_a,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_ii, one_for_one, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_intensity_info_integration(SupPid))
-        end}.
-
-intensity_info_dead_process_test() ->
-    Pid = spawn(fun() -> ok end),
-    timer:sleep(10),
-    {ok, Info} = ides:intensity_info(Pid),
-    ?assertEqual(1, maps:get(max_restarts, Info)),
-    ?assertEqual(5, maps:get(max_period, Info)).
-
-init_analysis_format_test() ->
-    TargetPid = spawn(fun() -> ok end),
-    SupPid = spawn(fun() -> ok end),
-    Result = #{
-        supervisor => SupPid,
-        sup_strategy => one_for_one,
-        sup_intensity => #{max_restarts => 3, max_period => 5, current_count => 1, remaining => 2},
-        target_pid => TargetPid,
-        total_children => 4,
-        worst_case_restarts => 3,
-        remaining_budget => 2,
         children => [
-            #{
-                id => worker_a,
-                pid => spawn(fun() -> ok end),
-                restart_type => permanent,
-                shutdown => 5000,
-                phase => running,
-                counts_against_intensity => true
-            },
-            #{
-                id => worker_b,
-                pid => spawn(fun() -> ok end),
-                restart_type => transient,
-                shutdown => 5000,
-                phase => running,
-                counts_against_intensity => true
-            },
-            #{
-                id => worker_c,
-                pid => TargetPid,
-                restart_type => transient,
-                shutdown => infinity,
-                phase => running,
-                counts_against_intensity => true
-            },
-            #{
-                id => worker_d,
-                pid => spawn(fun() -> ok end),
-                restart_type => temporary,
-                shutdown => 5000,
-                phase => running,
-                counts_against_intensity => false
-            }
+            #{name => "detail_worker", pid => Target, type => worker, restart_type => permanent}
         ]
     },
-    Output = lists:flatten(ides:format_init_analysis(Result)),
-    Lines = string:split(string:trim(Output, trailing, "\n"), "\n", all),
+    {Target, Tree}.
 
-    %% Header line: supervisor pid, strategy, intensity policy
-    Line1 = lists:nth(1, Lines),
-    ?assert(string:find(Line1, "Supervisor: <") =/= nomatch),
-    ?assert(string:find(Line1, "one_for_one") =/= nomatch),
-    ?assert(string:find(Line1, "max 3/5s") =/= nomatch),
-
-    %% Summary counts (positional)
-    ?assertEqual("Total children: 4", lists:nth(2, Lines)),
-    ?assertEqual("Worst-case restart count: 3", lists:nth(3, Lines)),
-
-    %% Section header (offset by blank line from format output)
-    ?assertEqual("Children:", lists:nth(5, Lines)),
-
-    %% Child entries: order-insensitive, just assert they exist with correct content
-    ChildLines = lists:sublist(Lines, 6, 4),
-    has_child(ChildLines, "* worker_c", "(transient, shutdown=infinity)"),
-    has_child(ChildLines, "  worker_a", "(permanent, shutdown=5000)"),
-    has_child(ChildLines, "  worker_b", "(transient, shutdown=5000)"),
-    has_child(ChildLines, "  worker_d", "(temporary, shutdown=5000)    never restarted"),
-
-    %% Footer is the last line
-    Footer = lists:last(Lines),
-    ?assert(string:find(Footer, "Remaining budget: 2") =/= nomatch),
-    ?assert(string:find(Footer, "Worst case: 3") =/= nomatch),
-    ?assert(string:find(Footer, "WARNING") =/= nomatch).
-
-has_child(Lines, Marker, Anno) ->
-    true = lists:any(
-        fun(Line) ->
-            string:find(Line, Marker) =/= nomatch andalso
-                string:find(Line, Anno) =/= nomatch
-        end,
-        Lines
+format_init_analysis_brutal_kill_test() ->
+    Sup = list_to_pid("<0.9100.0>"),
+    Target = list_to_pid("<0.9101.0>"),
+    Result = #{
+        supervisor => Sup,
+        sup_strategy => one_for_one,
+        sup_intensity => #{max_restarts => 2, max_period => 5, current_count => 0, remaining => 2},
+        target_pid => Target,
+        total_children => 1,
+        children => [
+            #{
+                id => worker,
+                pid => Target,
+                restart_type => permanent,
+                shutdown => brutal_kill,
+                phase => running,
+                counts_against_intensity => true
+            }
+        ],
+        worst_case_restarts => 1,
+        remaining_budget => 2
+    },
+    ?assertEqual(
+        "Supervisor: <0.9100.0> (one_for_one, max 2/5s, 2 restarts remaining)\n"
+        "Total children: 1\n"
+        "Worst-case restart count: 1\n"
+        "\n"
+        "Children:\n"
+        "    * worker  (permanent, shutdown=brutal_kill)\n"
+        "Remaining budget: 2. Worst case: 1.\n",
+        lists:flatten(ides:format_init_analysis(Result))
     ).
 
-init_analysis_format_no_children_test() ->
-    SupPid = spawn(fun() -> ok end),
-    TargetPid = spawn(fun() -> ok end),
-    Result = #{
-        supervisor => SupPid,
-        sup_strategy => one_for_one,
-        sup_intensity => #{max_restarts => 1, max_period => 5},
-        target_pid => TargetPid,
-        total_children => 0,
-        worst_case_restarts => 0,
-        remaining_budget => 1,
-        children => []
-    },
-    Output = lists:flatten(ides:format_init_analysis(Result)),
-    Lines = string:split(string:trim(Output, trailing, "\n"), "\n", all),
+%% --- Parent and root validation ---
 
-    ?assertEqual("Total children: 0", lists:nth(2, Lines)),
-    ?assertEqual("Worst-case restart count: 0", lists:nth(3, Lines)),
+ancestors_no_proc_lib_test() ->
+    {Pid, Ref} = start_peer(),
+    ?assertEqual({error, no_supervisor_parent}, ides:ancestors(Pid)),
+    ?assertEqual({error, no_supervisor_parent}, ides_family:parent_info(Pid)),
+    stop_monitored(Pid, Ref).
 
-    %% No warning when within budget
-    Footer = lists:last(Lines),
-    ?assert(string:find(Footer, "Remaining budget: 1") =/= nomatch),
-    ?assert(string:find(Footer, "Worst case: 0") =/= nomatch),
-    ?assert(string:find(Footer, "WARNING") =:= nomatch).
+ancestors_dead_process_test() ->
+    Pid = dead_pid(),
+    ?assertEqual({error, process_not_alive}, ides:ancestors(Pid)),
+    ?assertEqual({error, process_not_alive}, ides:link_info(Pid)),
+    ?assertEqual({error, process_not_alive}, ides:monitor_info(Pid)).
 
-init_analysis_integration_test_() ->
-    {setup,
-        fun() ->
-            Children = [
-                #{
-                    id => perm_a,
-                    start => {ides_test_sup, start_child, []},
-                    restart => permanent,
-                    shutdown => 5000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                },
-                #{
-                    id => trans_b,
-                    start => {ides_test_sup, start_child, []},
-                    restart => transient,
-                    shutdown => infinity,
-                    type => worker,
-                    modules => [ides_test_sup]
-                },
-                #{
-                    id => temp_c,
-                    start => {ides_test_sup, start_child, []},
-                    restart => temporary,
-                    shutdown => 10000,
-                    type => worker,
-                    modules => [ides_test_sup]
-                }
-            ],
-            {ok, SupPid} = ides_test_sup:start_link(test_ia, one_for_one, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) -> exit(SupPid, shutdown) end, fun(SupPid) ->
-            ?_test(assert_init_analysis_integration(SupPid))
-        end}.
+root_supervisor_test() ->
+    Children = [child_spec(root_worker, permanent)],
+    with_supervisor(runtime_root_sup, one_for_one, Children, fun(Sup) ->
+        Worker = child_pid(root_worker, Sup),
+        {ok, Tree} = ides:ancestors(Sup),
+        ?assertEqual(Sup, maps:get(pid, Tree)),
+        ?assertEqual(one_for_one, maps:get(strategy, Tree)),
+        ?assertEqual([Worker], [maps:get(pid, C) || C <- maps:get(children, Tree)]),
+        ?assertEqual({error, no_supervisor_parent}, ides_family:parent_info(Sup)),
+        ?assertEqual({error, no_supervisor_parent}, ides:kill_graph(Sup)),
+        ?assertEqual({error, no_supervisor_parent}, ides:kill_graph_detail(Sup)),
+        ?assertEqual({error, no_supervisor_parent}, ides:affected_siblings(Sup)),
+        ?assertEqual({error, no_supervisor_parent}, ides:init_analysis(Sup)),
+        ?assertNot(ides:should_restart(Sup, abnormal))
+    end).
 
-find_child(Id, [#{id := Id} = Child | _]) -> Child;
-find_child(Id, [_ | Rest]) -> find_child(Id, Rest).
+stale_proc_lib_parent_is_not_used_test() ->
+    Children = [child_spec(stale_worker, permanent)],
+    with_supervisor(runtime_stale_sup, one_for_one, Children, fun(Sup) ->
+        Worker = child_pid(stale_worker, Sup),
+        %% Keep a real supervisor later in the list, but make the direct parent
+        %% an ordinary process. APIs must not skip ahead and query the stale sup.
+        ok = ides_test_sup:command(Worker, {set_ancestors, [self(), Sup]}),
+        ?assertEqual({error, no_supervisor_parent}, ides_family:parent_info(Worker)),
+        ?assertEqual({error, no_supervisor_parent}, ides:ancestors(Worker)),
+        ?assertEqual({error, no_supervisor_parent}, ides:kill_graph(Worker)),
+        ?assertNot(ides:should_restart(Worker, abnormal))
+    end).
 
-%% --- integration test helpers ---
+%% --- rest_for_one: declared first/middle/last order ---
 
-child_pid(Id, SupPid) ->
-    {Id, Pid, _, _} = lists:keyfind(Id, 1, supervisor:which_children(SupPid)),
-    Pid.
+rest_for_one_first_child_test() ->
+    with_rest_for_one(fun(Sup, First, Middle, Last) ->
+        ?assertEqual({ok, [Sup]}, ides:kill_graph(First)),
+        ?assertEqual({ok, [{ancestor, Sup}, {link, Sup}]}, ides:kill_graph_detail(First)),
+        ?assertEqual({ok, [First, Middle, Last]}, ides:affected_siblings(First))
+    end).
 
-start_ab_sup(Name, Strategy) ->
+rest_for_one_middle_child_test() ->
+    with_rest_for_one(fun(Sup, First, Middle, Last) ->
+        ?assertEqual({ok, [Sup, First]}, ides:kill_graph(Middle)),
+        ?assertEqual(
+            {ok, [{ancestor, Sup}, {sibling, First}, {link, Sup}]},
+            ides:kill_graph_detail(Middle)
+        ),
+        ?assertEqual({ok, [Middle, Last]}, ides:affected_siblings(Middle))
+    end).
+
+rest_for_one_last_child_test() ->
+    with_rest_for_one(fun(Sup, First, Middle, Last) ->
+        ?assertEqual({ok, [Sup, First, Middle]}, ides:kill_graph(Last)),
+        ?assertEqual(
+            {ok, [
+                {ancestor, Sup},
+                {sibling, First},
+                {sibling, Middle},
+                {link, Sup}
+            ]},
+            ides:kill_graph_detail(Last)
+        ),
+        ?assertEqual({ok, [Last]}, ides:affected_siblings(Last))
+    end).
+
+rest_for_one_temporary_candidate_does_not_cascade_test() ->
     Children = [
+        child_spec(temporary_first, temporary),
+        child_spec(permanent_second, permanent),
+        child_spec(transient_third, transient)
+    ],
+    with_supervisor(runtime_r4o_temporary, rest_for_one, Children, fun(Sup) ->
+        Temporary = child_pid(temporary_first, Sup),
+        Second = child_pid(permanent_second, Sup),
+        Third = child_pid(transient_third, Sup),
+        ?assertEqual({ok, [Sup]}, ides:kill_graph(Second)),
+        ?assertEqual({ok, [Sup, Second]}, ides:kill_graph(Third)),
+        ?assertEqual({ok, [Temporary]}, ides:affected_siblings(Temporary)),
+        ?assertEqual({ok, [Second, Third]}, ides:affected_siblings(Second))
+    end).
+
+rest_for_one_tree_output_uses_start_order_test() ->
+    Children = [
+        named_child_spec(first, runtime_r4o_first, permanent),
+        named_child_spec(middle, runtime_r4o_middle, transient),
+        named_child_spec(last, runtime_r4o_last, permanent)
+    ],
+    with_supervisor(runtime_r4o_format, rest_for_one, 2, 60, Children, fun(_Sup) ->
+        First = registered_pid(runtime_r4o_first),
+        Middle = registered_pid(runtime_r4o_middle),
+        Last = registered_pid(runtime_r4o_last),
+        {ok, Tree} = ides:ancestors(Middle),
+        ?assertEqual([First, Middle, Last], [maps:get(pid, C) || C <- maps:get(children, Tree)]),
+        Expected =
+            "runtime_r4o_format (rest_for_one, 0/2 in 60s)\n"
+            "    runtime_r4o_first (permanent)\n"
+            "  * runtime_r4o_middle (transient)\n"
+            "    runtime_r4o_last (permanent)\n",
+        ?assertEqual(Expected, lists:flatten(ides:format(Middle, Tree))),
+        ?assertEqual(Expected, lists:flatten(ides:format_pretty(Middle, Tree)))
+    end).
+
+with_rest_for_one(Fun) ->
+    Children = [
+        child_spec(first, permanent),
+        child_spec(middle, transient),
+        child_spec(last, permanent)
+    ],
+    with_supervisor(runtime_r4o, rest_for_one, 4, 60, Children, fun(Sup) ->
+        Fun(Sup, child_pid(first, Sup), child_pid(middle, Sup), child_pid(last, Sup))
+    end).
+
+%% --- one_for_all, temporary candidates, and real exit reasons ---
+
+one_for_all_excludes_self_and_temporary_killers_test() ->
+    Children = [
+        child_spec(permanent_a, permanent),
+        child_spec(transient_b, transient),
+        child_spec(temporary_c, temporary)
+    ],
+    with_supervisor(runtime_o4a, one_for_all, Children, fun(Sup) ->
+        A = child_pid(permanent_a, Sup),
+        B = child_pid(transient_b, Sup),
+        Temporary = child_pid(temporary_c, Sup),
+        ?assertEqual({ok, [Sup, B]}, ides:kill_graph(A)),
+        ?assertEqual({ok, [Sup, A]}, ides:kill_graph(B)),
+        ?assertEqual({ok, [Sup, A, B]}, ides:kill_graph(Temporary)),
+        ?assertEqual(
+            {ok, [{ancestor, Sup}, {sibling, B}, {link, Sup}]},
+            ides:kill_graph_detail(A)
+        ),
+        ?assertEqual({ok, [A, B, Temporary]}, ides:affected_siblings(A)),
+        ?assertEqual({ok, [Temporary]}, ides:affected_siblings(Temporary))
+    end).
+
+should_restart_real_exit_reasons_test() ->
+    Children = [
+        child_spec(permanent_reason, permanent),
+        child_spec(transient_reason, transient),
+        child_spec(temporary_reason, temporary)
+    ],
+    with_supervisor(runtime_reasons, one_for_one, Children, fun(Sup) ->
+        Permanent = child_pid(permanent_reason, Sup),
+        Transient = child_pid(transient_reason, Sup),
+        Temporary = child_pid(temporary_reason, Sup),
+        Reasons = [
+            normal, shutdown, {shutdown, requested}, abnormal, killed, {badmatch, bad}, make_ref()
+        ],
+        TransientExpected = [false, false, false, true, true, true, true],
+        ?assertEqual([true || _ <- Reasons], [ides:should_restart(Permanent, R) || R <- Reasons]),
+        ?assertEqual(TransientExpected, [ides:should_restart(Transient, R) || R <- Reasons]),
+        ?assertEqual([false || _ <- Reasons], [ides:should_restart(Temporary, R) || R <- Reasons])
+    end).
+
+%% --- simple_one_for_one metadata and exact isolation ---
+
+simple_one_for_one_pool_test() ->
+    Template = #{
+        id => handler,
+        start => {ides_test_sup, start_child, []},
+        restart => temporary,
+        shutdown => 2345,
+        type => worker,
+        modules => [ides_test_sup]
+    },
+    with_supervisor(runtime_simple_pool, simple_one_for_one, [Template], fun(Sup) ->
+        First = start_dynamic_child(Sup),
+        Second = start_dynamic_child(Sup),
+        ?assertEqual({ok, [First]}, ides:affected_siblings(First)),
+        ?assertEqual({ok, [Second]}, ides:affected_siblings(Second)),
+        ?assertEqual({ok, [Sup]}, ides:kill_graph(First)),
+        ?assertEqual({ok, [Sup]}, ides:kill_graph(Second)),
+        ?assertEqual({ok, [{ancestor, Sup}, {link, Sup}]}, ides:kill_graph_detail(First)),
+        ?assertNot(ides:should_restart(First, normal)),
+        ?assertNot(ides:should_restart(First, abnormal)),
+        {ok, Tree} = ides:ancestors(First),
+        ?assertEqual(simple_one_for_one, maps:get(strategy, Tree)),
+        ?assertEqual(
+            [temporary, temporary],
+            [maps:get(restart_type, C) || C <- maps:get(children, Tree)]
+        ),
+        {ok, Analysis} = ides:init_analysis(First),
+        ?assertEqual(2, maps:get(total_children, Analysis)),
+        ?assertEqual(0, maps:get(worst_case_restarts, Analysis)),
+        ?assertEqual([2345, 2345], [maps:get(shutdown, C) || C <- maps:get(children, Analysis)])
+    end).
+
+%% --- Links, monitors, races, and ports ---
+
+link_killers_and_trap_exit_test() ->
+    {Peer, PeerRef} = start_peer(),
+    Children = [child_spec(link_worker, permanent)],
+    try
+        with_supervisor(runtime_link_sup, one_for_one, Children, fun(Sup) ->
+            Worker = child_pid(link_worker, Sup),
+            {ok, #{links := InitialLinks, traps_exits := false}} = ides:link_info(Worker),
+            ?assertEqual([Sup], InitialLinks),
+            ok = ides_test_sup:command(Worker, {link, Peer}),
+            {ok, #{links := Links, traps_exits := false}} = ides:link_info(Worker),
+            ?assertEqual(lists:sort([Peer, Sup]), lists:sort(Links)),
+            {ok, Killers} = ides:kill_graph(Worker),
+            ?assert(lists:member(Peer, Killers)),
+            ok = ides_test_sup:command(Worker, {trap_exit, true}),
+            {ok, #{traps_exits := true}} = ides:link_info(Worker),
+            {ok, TrappingKillers} = ides:kill_graph(Worker),
+            ?assertNot(lists:member(Peer, TrappingKillers)),
+            ok = ides_test_sup:command(Worker, {unlink, Peer})
+        end)
+    after
+        stop_monitored(Peer, PeerRef)
+    end.
+
+port_link_is_preserved_test() ->
+    Port = open_port({spawn, "/bin/cat"}, []),
+    Children = [child_spec(port_link_worker, permanent)],
+    try
+        with_supervisor(runtime_port_link_sup, one_for_one, Children, fun(Sup) ->
+            Worker = child_pid(port_link_worker, Sup),
+            ok = ides_test_sup:command(Worker, {link, Port}),
+            {ok, #{links := Links}} = ides:link_info(Worker),
+            ?assert(lists:member(Port, Links)),
+            {ok, Killers} = ides:kill_graph(Worker),
+            ?assert(lists:member(Port, Killers)),
+            ok = ides_test_sup:command(Worker, {unlink, Port})
+        end)
+    after
+        close_port(Port)
+    end.
+
+monitor_registered_name_port_and_monitored_by_test() ->
+    Name = runtime_monitor_target,
+    {Target, TargetRef} = start_peer(),
+    true = register(Name, Target),
+    {Observer, ObserverRef} = start_peer(),
+    Test = self(),
+    Observer !
+        {run, fun() ->
+            Ref = erlang:monitor(process, Test),
+            Test ! {observer_ready, self(), Ref},
+            receive
+                stop -> ok
+            after 5000 -> error(observer_stop_timeout)
+            end
+        end},
+    ObserverRefForMonitor =
+        receive
+            {observer_ready, Observer, Ref1} -> Ref1
+        after 5000 -> error(observer_monitor_timeout)
+        end,
+    ProcessRef = erlang:monitor(process, {Name, node()}),
+    Port = open_port({spawn, "/bin/cat"}, []),
+    PortRef = erlang:monitor(port, Port),
+    try
+        {ok, #{monitors := Monitors, monitored_by := MonitoredBy}} = ides:monitor_info(Test),
+        ?assert(lists:member({Name, node()}, Monitors)),
+        ?assert(lists:member(Port, Monitors)),
+        ?assert(lists:member(Observer, MonitoredBy)),
+        erlang:demonitor(ProcessRef, [flush]),
+        erlang:demonitor(PortRef, [flush]),
+        erlang:demonitor(ObserverRefForMonitor, [flush])
+    after
+        close_port(Port),
+        erlang:demonitor(ProcessRef, [flush]),
+        erlang:demonitor(PortRef, [flush]),
+        stop_monitored(Observer, ObserverRef),
+        stop_monitored(Target, TargetRef)
+    end.
+
+%% --- Non-default intensity, real restart, and deterministic expiry ---
+
+intensity_info_rejects_dead_and_non_supervisors_test() ->
+    ?assertEqual({error, process_not_alive}, ides:intensity_info(dead_pid())),
+    {Pid, Ref} = start_peer(),
+    try
+        ?assertEqual({error, not_a_supervisor}, ides:intensity_info(Pid)),
+        ?assertEqual({error, not_a_supervisor}, ides:intensity_info(self()))
+    after
+        stop_monitored(Pid, Ref)
+    end.
+
+intensity_nondefault_restart_test() ->
+    Children = [child_spec(intensity_worker, transient)],
+    with_supervisor(runtime_intensity, one_for_one, 4, 60, Children, fun(Sup) ->
+        ?assertEqual(
+            {ok, #{max_restarts => 4, max_period => 60, current_count => 0, remaining => 4}},
+            ides:intensity_info(Sup)
+        ),
+        New = restart_with_real_reason(Sup, intensity_worker, {real, crash}),
+        ?assert(is_pid(New)),
+        ?assertEqual(
+            {ok, #{max_restarts => 4, max_period => 60, current_count => 1, remaining => 3}},
+            ides:intensity_info(Sup)
+        )
+    end).
+
+intensity_expiry_test_() ->
+    {timeout, 15, fun intensity_expiry/0}.
+
+intensity_expiry() ->
+    Children = [child_spec(expiry_worker, transient)],
+    with_supervisor(runtime_expiry, one_for_one, 4, 1, Children, fun(Sup) ->
+        _ = restart_with_real_reason(Sup, expiry_worker, {real, expiry}),
+        %% Expiry is intentionally time-dependent. Poll the actual OTP state
+        %% instead of sleeping for a guessed interval or requiring a read to
+        %% win a race with the next monotonic-second boundary.
+        Expired = await(
+            fun() ->
+                case ides:intensity_info(Sup) of
+                    {ok, #{current_count := 0} = Info} -> {ok, Info};
+                    _ -> false
+                end
+            end,
+            4000
+        ),
+        ?assertEqual(4, maps:get(max_restarts, Expired)),
+        ?assertEqual(1, maps:get(max_period, Expired)),
+        ?assertEqual(4, maps:get(remaining, Expired))
+    end).
+
+active_restart_threshold_test() ->
+    Now = 10000,
+    Restarts = [Now, Now - 59, Now - 60, Now - 61],
+    ?assertEqual([Now, Now - 59, Now - 60], ides_otp:active_restarts(Restarts, 60, Now)).
+
+%% --- Real running/restarting/undefined init phases ---
+
+init_analysis_all_phases_test_() ->
+    {timeout, 15, fun init_analysis_all_phases/0}.
+
+init_analysis_all_phases() ->
+    Attempts = atomics:new(1, []),
+    Children = [
+        child_spec(stable_init, permanent, 5000),
         #{
-            id => child_a,
-            start => {ides_test_sup, start_child, []},
-            restart => permanent,
-            shutdown => 5000,
+            id => restarting_init,
+            start => {ides_test_sup, start_flaky_child, [Attempts]},
+            restart => transient,
+            shutdown => brutal_kill,
             type => worker,
             modules => [ides_test_sup]
         },
         #{
-            id => child_b,
-            start => {ides_test_sup, start_child, []},
+            id => undefined_init,
+            start => {ides_test_sup, ignore_child, []},
             restart => permanent,
-            shutdown => 5000,
+            shutdown => infinity,
             type => worker,
             modules => [ides_test_sup]
         }
     ],
-    {ok, SupPid} = ides_test_sup:start_link(Name, Strategy, Children),
-    unlink(SupPid),
-    SupPid.
+    with_supervisor(runtime_init_phases, one_for_one, 100000, 60, Children, fun(Sup) ->
+        Stable = child_pid(stable_init, Sup),
+        Flaky = child_pid(restarting_init, Sup),
+        {undefined_init, undefined, worker, _} = lists:keyfind(
+            undefined_init, 1, supervisor:which_children(Sup)
+        ),
+        Ref = erlang:monitor(process, Flaky),
+        Flaky ! {exit, deliberate_restart},
+        receive
+            {'DOWN', Ref, process, Flaky, deliberate_restart} -> ok
+        after 5000 -> error(restarting_child_down_timeout)
+        end,
+        await(
+            fun() ->
+                case lists:keyfind(restarting_init, 1, supervisor:which_children(Sup)) of
+                    {restarting_init, restarting, worker, _} -> {ok, restarting};
+                    _ -> false
+                end
+            end,
+            5000
+        ),
+        {ok, Analysis} = ides:init_analysis(Stable),
+        Infos = maps:get(children, Analysis),
+        ?assertEqual(
+            [stable_init, restarting_init, undefined_init],
+            [maps:get(id, I) || I <- Infos]
+        ),
+        ?assertEqual([running, restarting, undefined], [maps:get(phase, I) || I <- Infos]),
+        ?assertEqual([Stable, undefined, undefined], [maps:get(pid, I) || I <- Infos]),
+        ?assertEqual([permanent, transient, permanent], [maps:get(restart_type, I) || I <- Infos]),
+        ?assertEqual([5000, brutal_kill, infinity], [maps:get(shutdown, I) || I <- Infos]),
+        ?assertEqual(3, maps:get(total_children, Analysis)),
+        ?assertEqual(3, maps:get(worst_case_restarts, Analysis)),
+        Output = lists:flatten(ides:format_init_analysis(Analysis)),
+        ?assert(string:find(Output, "shutdown=brutal_kill, phase=restarting") =/= nomatch),
+        ?assert(string:find(Output, "shutdown=infinity, phase=undefined") =/= nomatch)
+    end).
 
-assert_o4o_ancestors_integration(SupPid) ->
-    [Child] = lists:filter(
-        fun({Id, _, _, _}) -> Id =:= worker_b end,
-        supervisor:which_children(SupPid)
-    ),
-    {_Id, WorkerBPid, _Type, _Mods} = Child,
-    true = is_pid(WorkerBPid),
-    {ok, Tree} = ides:ancestors(WorkerBPid),
-    Output = lists:flatten(ides:format(WorkerBPid, Tree)),
-    [SupLine | _] = string:split(string:trim(Output, trailing), "\n", all),
-    ?assert(string:find(SupLine, "one_for_one") =/= nomatch),
-    TargetLines = [
-        L
-     || L <- string:split(Output, "\n", all),
-        string:prefix(L, "  * ") =/= nomatch
-    ],
-    ?assertEqual(1, length(TargetLines)).
+%% --- Fixtures and synchronization helpers ---
 
-assert_should_restart_integration(SupPid) ->
-    P1 = child_pid(perm_child, SupPid),
-    P2 = child_pid(trans_child, SupPid),
-    P3 = child_pid(temp_child, SupPid),
-    ?assert(ides:should_restart(P1, normal)),
-    ?assert(ides:should_restart(P1, abnormal)),
-    ?assertNot(ides:should_restart(P2, normal)),
-    ?assert(ides:should_restart(P2, abnormal)),
-    ?assertNot(ides:should_restart(P3, normal)),
-    ?assertNot(ides:should_restart(P3, abnormal)).
+child_spec(Id, Restart) ->
+    child_spec(Id, Restart, 5000).
 
-assert_kill_graph_integration(SupPid) ->
-    P1 = child_pid(child_a, SupPid),
-    P2 = child_pid(child_b, SupPid),
-    %% one_for_one: no sibling killers, only ancestors
-    {ok, KG1} = ides:kill_graph(P1),
-    ?assertNot(lists:member(P2, KG1)),
-    ?assert(lists:member(SupPid, KG1)),
-    exit(SupPid, shutdown).
+child_spec(Id, Restart, Shutdown) ->
+    #{
+        id => Id,
+        start => {ides_test_sup, start_child, []},
+        restart => Restart,
+        shutdown => Shutdown,
+        type => worker,
+        modules => [ides_test_sup]
+    }.
 
-assert_kill_graph_o4a_integration(SupPid) ->
-    PX = child_pid(child_x, SupPid),
-    PY = child_pid(child_y, SupPid),
-    %% one_for_all: all siblings are killers
-    {ok, KG} = ides:kill_graph(PX),
-    ?assert(lists:member(PY, KG)),
-    ?assert(lists:member(SupPid, KG)).
+named_child_spec(Id, Name, Restart) ->
+    (child_spec(Id, Restart))#{start => {ides_test_sup, start_named_child, [Name]}}.
 
-assert_affected_siblings_integration(SupPid) ->
-    P1 = child_pid(child1, SupPid),
-    P2 = child_pid(child2, SupPid),
-    %% one_for_one: only the terminated child itself is affected
-    {ok, Aff1} = ides:affected_siblings(P1),
-    ?assertEqual(1, length(Aff1)),
-    ?assert(lists:member(P1, Aff1)),
-    ?assertNot(lists:member(P2, Aff1)).
+with_supervisor(Name, Strategy, Children, Fun) ->
+    with_supervisor(Name, Strategy, 1, 5, Children, Fun).
 
-assert_affected_siblings_o4a_integration(SupPid) ->
-    PA = child_pid(child_a, SupPid),
-    PB = child_pid(child_b, SupPid),
-    %% one_for_all: all siblings are affected
-    {ok, Aff} = ides:affected_siblings(PA),
-    ?assertEqual(2, length(Aff)),
-    ?assert(lists:member(PA, Aff)),
-    ?assert(lists:member(PB, Aff)).
+with_supervisor(Name, Strategy, Intensity, Period, Children, Fun) ->
+    {ok, Sup} = ides_test_sup:start_link(Name, Strategy, Intensity, Period, Children),
+    unlink(Sup),
+    Ref = erlang:monitor(process, Sup),
+    try
+        Fun(Sup)
+    after
+        stop_monitored(Sup, Ref)
+    end.
 
-assert_kill_graph_detail_integration(SupPid) ->
-    ChildPid = child_pid(child1, SupPid),
-    {ok, Sources} = ides:kill_graph_detail(ChildPid),
-    ?assert(is_list(Sources)),
-    HasAncestor = lists:any(fun({ancestor, P}) -> P =:= SupPid end, Sources),
-    ?assert(HasAncestor).
+-spec child_pid(term(), pid()) -> pid().
+child_pid(Id, Sup) ->
+    {Id, Pid, _, _} = lists:keyfind(Id, 1, supervisor:which_children(Sup)),
+    true = is_pid(Pid),
+    Pid.
 
-assert_kill_graph_links_integration(SupPid) ->
-    ChildPid = child_pid(child_a, SupPid),
-    {ok, KG} = ides:kill_graph(ChildPid),
-    ?assert(lists:member(SupPid, KG)),
-    {ok, #{links := Links, traps_exits := Traps}} = ides:link_info(ChildPid),
-    ?assert(is_list(Links)),
-    ?assert(is_boolean(Traps)).
+-spec registered_pid(atom()) -> pid().
+registered_pid(Name) ->
+    Pid = erlang:whereis(Name),
+    true = is_pid(Pid),
+    Pid.
 
-assert_intensity_info_integration(SupPid) ->
-    {ok, Info} = ides:intensity_info(SupPid),
-    ?assert(is_map_key(max_restarts, Info)),
-    ?assert(is_map_key(max_period, Info)),
-    ?assert(is_integer(maps:get(max_restarts, Info))),
-    ?assert(is_integer(maps:get(max_period, Info))).
+-spec start_dynamic_child(pid()) -> pid().
+start_dynamic_child(Sup) ->
+    {ok, Pid} = supervisor:start_child(Sup, []),
+    true = is_pid(Pid),
+    Pid.
 
-assert_init_analysis_integration(SupPid) ->
-    ChildList = supervisor:which_children(SupPid),
-    {perm_a, PermPid, _, _} = lists:keyfind(perm_a, 1, ChildList),
-    {ok, Analysis} = ides:init_analysis(PermPid),
-    ?assertEqual(SupPid, maps:get(supervisor, Analysis)),
-    ?assertEqual(one_for_one, maps:get(sup_strategy, Analysis)),
-    ?assertEqual(3, maps:get(total_children, Analysis)),
-    ?assertEqual(2, maps:get(worst_case_restarts, Analysis)),
-    Children = maps:get(children, Analysis),
-    ?assertEqual(3, length(Children)),
-    PermInfo = find_child(perm_a, Children),
-    ?assertEqual(true, maps:get(counts_against_intensity, PermInfo)),
-    ?assertEqual(permanent, maps:get(restart_type, PermInfo)),
-    ?assertEqual(5000, maps:get(shutdown, PermInfo)),
-    TransInfo = find_child(trans_b, Children),
-    ?assertEqual(true, maps:get(counts_against_intensity, TransInfo)),
-    ?assertEqual(infinity, maps:get(shutdown, TransInfo)),
-    TempInfo = find_child(temp_c, Children),
-    ?assertEqual(false, maps:get(counts_against_intensity, TempInfo)),
-    ?assertEqual(10000, maps:get(shutdown, TempInfo)).
+start_peer() ->
+    spawn_monitor(fun() ->
+        receive
+            {run, Fun} -> Fun();
+            stop -> ok
+        after 30000 -> ok
+        end
+    end).
 
-%% helpers: throwaway PIDs for tree construction
-p1() -> spawn(fun() -> ok end).
-p2() -> spawn(fun() -> ok end).
-p3() -> spawn(fun() -> ok end).
+stop_monitored(Pid, Ref) ->
+    exit(Pid, kill),
+    receive
+        {'DOWN', Ref, process, Pid, _Reason} -> ok
+    after 5000 -> error({cleanup_timeout, Pid})
+    end.
+
+dead_pid() ->
+    {Pid, Ref} = spawn_monitor(fun() -> ok end),
+    receive
+        {'DOWN', Ref, process, Pid, normal} -> Pid
+    after 5000 -> error(dead_pid_timeout)
+    end.
+
+close_port(Port) ->
+    try port_close(Port) of
+        _ -> ok
+    catch
+        _:_ -> ok
+    end.
+
+restart_with_real_reason(Sup, Id, Reason) ->
+    Old = child_pid(Id, Sup),
+    Ref = erlang:monitor(process, Old),
+    Old ! {exit, Reason},
+    receive
+        {'DOWN', Ref, process, Old, Reason} -> ok
+    after 5000 -> error({real_exit_down_timeout, Id, Reason})
+    end,
+    await_new_child(Sup, Id, Old).
+
+await_new_child(Sup, Id, OldPid) ->
+    await(
+        fun() ->
+            case lists:keyfind(Id, 1, supervisor:which_children(Sup)) of
+                {Id, Pid, _, _} when is_pid(Pid), Pid =/= OldPid -> {ok, Pid};
+                _ -> false
+            end
+        end,
+        5000
+    ).
+
+await(Fun, TimeoutMs) ->
+    Deadline = erlang:monotonic_time(millisecond) + TimeoutMs,
+    await_until(Fun, Deadline).
+
+await_until(Fun, Deadline) ->
+    case Fun() of
+        {ok, Value} ->
+            Value;
+        false ->
+            case erlang:monotonic_time(millisecond) >= Deadline of
+                true ->
+                    error(await_timeout);
+                false ->
+                    receive
+                    after 10 -> await_until(Fun, Deadline)
+                    end
+            end
+    end.
