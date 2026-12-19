@@ -1,27 +1,38 @@
 [tools]
-erlang = "28"
-java = "latest"
-"github:WhatsApp/erlang-language-platform" = "latest"
-rebar = "latest"
-hk = "latest"
-git-cliff = "latest"
+erlang = "28.3.1"
+java = "27.0.1.1+4"
+"github:WhatsApp/erlang-language-platform" = "2026-11-20"
+rebar = "3.28.0"
+hk = "2.17.0"
+git-cliff = "2.14.2"
 
 [tasks.all]
 alias = "ready"
-depends = ["build", "test", "lint"]
+depends = ["build", "test", "lint", "typecheck", "model"]
 
 [tasks.build]
 run = "rebar3 compile"
+
+[tasks.escript]
+run = "rebar3 escriptize"
+depends = ["build"]
+
+[tasks.docs]
+run = "rebar3 ex_doc"
+depends = ["build"]
 
 [tasks.test]
 depends = ["build", "test:unit", "test:example"]
 
 [tasks.model]
-dir = "spec/tla/"
-run = "make"
+run = "scripts/test-tla.sh"
 
 [tasks.lint]
 run = "rebar3 do xref, lint"
+wait_for = ["build"]
+
+[tasks.typecheck]
+run = "rebar3 as test compile && elp eqwalize-all --bail-on-error"
 wait_for = ["build"]
 
 [tasks."test:unit"]
@@ -31,3 +42,11 @@ run = "rebar3 eunit"
 dir = "examples/demo_app/"
 run = "rebar3 ct"
 wait_for = ["build", "test:unit"]
+
+[tasks."test:otp"]
+run = "scripts/test-otp.sh"
+description = "Test one OTP version; pass a version such as 27.3.4.15 (defaults to 28.3.1)"
+
+[tasks."test:matrix"]
+run = "scripts/test-matrix.sh"
+description = "Test OTP 27, 28, and 29 sequentially with isolated build directories"

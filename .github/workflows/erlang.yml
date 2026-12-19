@@ -10,25 +10,72 @@ permissions:
   contents: read
 
 jobs:
-
   build:
-
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        otp: ["27.3.4.15", "28.3.1", "29.0.6"]
 
     container:
-      image: erlang:28
+      image: erlang:${{ matrix.otp }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
+    - name: Install rebar3 3.28.0
+      run: |
+        curl -fsSL https://github.com/erlang/rebar3/releases/download/3.28.0/rebar3 -o /tmp/rebar3
+        echo "5a28b1cca082d3b023ec0f5df9d9f9d52557036c6f2a21c1ffa11b93a984dd42  /tmp/rebar3" | sha256sum -c -
+        install -m 0755 /tmp/rebar3 /usr/local/bin/rebar3
     - name: Compile
       run: rebar3 compile
+    - name: Check formatting and static analysis
+      run: rebar3 do fmt --check, xref, lint
+    - name: Run unit tests with coverage
+      run: rebar3 do eunit --cover, cover -v, ct
+    - name: Run Dialyzer
+      run: rebar3 dialyzer
+    - name: Build escript
+      run: rebar3 as test escriptize
     - name: Compile Example
       working-directory: ./examples/demo_app/
       run: rebar3 compile
-    - name: Run tests
-      run: rebar3 do xref, eunit, ct, lint
+    - name: Smoke-test escript
+      run: _build/test/bin/ides examples/demo_app --warnings
     - name: Run Examples
       working-directory: ./examples/demo_app/
       run: rebar3 ct
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+      with:
+        tools: |
+          erlang@28.3.1
+          rebar@3.28.0
+          github:WhatsApp/erlang-language-platform@2026-11-20
+    - name: Compile test profile
+      run: mise exec erlang@28.3.1 rebar@3.28.0 -- rebar3 as test compile
+    - name: Run EqWAlizer
+      run: >-
+        mise exec erlang@28.3.1 rebar@3.28.0
+        github:WhatsApp/erlang-language-platform@2026-11-20 --
+        elp eqwalize-all --bail-on-error
+
+  model:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+      with:
+        tools: java@27.0.1.1+4
+    - name: Check TLA+ transition models and reachability witnesses
+      run: scripts/test-tla.sh
