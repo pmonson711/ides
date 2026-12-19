@@ -83,19 +83,25 @@ one_for_all_logger_includes_siblings_test(_Config) ->
     ?assert(lists:member(AuthPid, Killers)).
 
 %% --- rest_for_one ---
-%% Under rest_for_one, siblings at earlier positions (in which_children order)
-%% are killers for later children. The first child has no sibling killers.
-%% Determined dynamically since which_children map-iteration order varies by OTP version.
+%% Under rest_for_one, siblings earlier in declared start order are killers
+%% for later children. demo_router is declared before demo_handler_sup;
+%% which_children returns the reverse order on supported OTP releases.
 
 rest_for_one_first_child_no_sibling_killers_test(_Config) ->
-    [FirstPid, SecondPid | _] = web_sup_child_pids(),
-    {ok, Killers} = ides:kill_graph(FirstPid),
-    ?assertNot(lists:member(SecondPid, Killers)).
+    {ok, RouterPid} = demo:whereis(demo_router),
+    {ok, HandlerPid} = demo:whereis(demo_handler_sup),
+    {ok, Killers} = ides:kill_graph(RouterPid),
+    ?assertNot(lists:member(HandlerPid, Killers)),
+    {ok, Affected} = ides:affected_siblings(RouterPid),
+    ?assertEqual([RouterPid, HandlerPid], Affected).
 
 rest_for_one_later_child_has_earlier_killers_test(_Config) ->
-    [FirstPid, SecondPid | _] = web_sup_child_pids(),
-    {ok, Killers} = ides:kill_graph(SecondPid),
-    ?assert(lists:member(FirstPid, Killers)).
+    {ok, RouterPid} = demo:whereis(demo_router),
+    {ok, HandlerPid} = demo:whereis(demo_handler_sup),
+    {ok, Killers} = ides:kill_graph(HandlerPid),
+    ?assert(lists:member(RouterPid, Killers)),
+    {ok, Affected} = ides:affected_siblings(HandlerPid),
+    ?assertEqual([HandlerPid], Affected).
 
 %% --- Parent supervisor always in kill graph ---
 
@@ -104,9 +110,3 @@ every_process_includes_parent_supervisor_test(_Config) ->
     {ok, HandlerPid} = demo:whereis(demo_handler_sup),
     {ok, Killers} = ides:kill_graph(AuthPid),
     ?assert(lists:member(HandlerPid, Killers)).
-
-%% --- Helpers ---
-
-web_sup_child_pids() ->
-    Children = supervisor:which_children(demo_web_sup),
-    [Pid || {_Id, Pid, _Type, _Mods} <- Children, is_pid(Pid)].

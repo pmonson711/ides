@@ -58,11 +58,24 @@ supervisor, `restart_type` is present.
 -doc "A process in the supervision tree: a supervisor or a worker.".
 -type process() :: supervisor_process() | child_process().
 
+-type child_runtime_info() :: #{
+    id := term(),
+    pid := pid() | undefined,
+    phase := running | restarting | undefined,
+    type := worker | supervisor,
+    modules := [module()] | dynamic,
+    restart_type => child_restart_type(),
+    shutdown => brutal_kill | timeout()
+}.
+
 -type parent_info() :: #{
     sup_pid := pid(),
     sup_strategy := supervisor_strategy(),
-    child_pids := [{term(), pid()}],
-    target_position => pos_integer()
+    target_pid := pid(),
+    target_restart_type := child_restart_type(),
+    target_position := pos_integer(),
+    children := [child_runtime_info()],
+    child_pids := [{term(), pid()}]
 }.
 
 -doc "Link relationship info for a process.".
@@ -92,7 +105,11 @@ supervisor, `restart_type` is present.
     remaining => non_neg_integer()
 }.
 
--doc "Result of init_analysis/1 — worst-case startup restart assessment.".
+-doc """
+Result of `init_analysis/1`: current child phases and a worst-case count of
+children whose restart types can consume restart intensity. This is a runtime
+snapshot, not a measurement of elapsed initialization time.
+""".
 -type init_analysis_result() :: #{
     supervisor := pid(),
     sup_strategy := supervisor_strategy(),
@@ -114,46 +131,117 @@ supervisor, `restart_type` is present.
     counts_against_intensity := boolean()
 }.
 
-%% Internal helpers exported for sibling modules
+%% Internal helpers exported for sibling modules.
 -export([
+    get_restart_type/2,
     resolve_pid/1,
-    get_restart_type/2
+    supervisor_ancestors/1
 ]).
 
-%% --- Functions ---
+%% --- Tree walking ---
 
 -doc """
-Walk the supervision tree from the topmost ancestor down to
-`TargetPid`. Returns the tree including the ancestor chain and
-all siblings at each level.
+Walk the supervision tree from the topmost verified supervisor ancestor down
+to `TargetPid`. A supervisor with no supervising parent is itself a valid root.
+Only links in the `$ancestors` chain that still name actual supervisors and
+still contain the child are followed; stale proc_lib ancestors are ignored.
 """.
 -spec ancestors(TargetPid :: pid()) -> {ok, process()} | {error, term()}.
-ancestors(TargetPid) ->
-    case get_ancestors(TargetPid) of
-        {ok, Ancestors} when Ancestors =/= [] ->
-            case find_root_supervisor(Ancestors) of
-                {ok, RootPid} ->
-                    walk_down(RootPid, TargetPid);
-                {error, Reason} ->
-                    {error, Reason}
+ancestors(TargetPid) when is_pid(TargetPid) ->
+    case ides_otp:is_supervisor(TargetPid) of
+        true ->
+            case supervisor_ancestors(TargetPid) of
+                {ok, [_ | _] = Ancestors} ->
+                    walk_down(lists:last(Ancestors), TargetPid);
+                {error, process_not_alive} ->
+                    {error, process_not_alive};
+                {error, _} ->
+                    %% A root supervisor commonly has an application master or
+                    %% an ordinary proc_lib parent, not another supervisor.
+                    walk_down(TargetPid, TargetPid)
             end;
-        {ok, []} ->
-            {error, no_ancestors};
-        {error, Reason} ->
-            {error, Reason}
+        false ->
+            case supervisor_ancestors(TargetPid) of
+                {ok, [_ | _] = Ancestors} ->
+                    walk_down(lists:last(Ancestors), TargetPid);
+                {error, _} = Error ->
+                    Error
+            end
+    end;
+ancestors(_) ->
+    {error, not_a_pid}.
+
+-doc """
+Return verified supervisor ancestors, nearest first. Each supervisor must be
+alive and its current child list must still contain the preceding process.
+""".
+-spec supervisor_ancestors(Pid :: pid()) -> {ok, [pid()]} | {error, term()}.
+supervisor_ancestors(Pid) when is_pid(Pid) ->
+    case direct_supervisor_parent(Pid) of
+        {ok, ParentPid, _Children} ->
+            {ok, [ParentPid | verified_ancestor_prefix(ParentPid)]};
+        {error, _} = Error ->
+            Error
+    end;
+supervisor_ancestors(_) ->
+    {error, not_a_pid}.
+
+-spec verified_ancestor_prefix(Pid :: pid()) -> [pid()].
+verified_ancestor_prefix(Pid) ->
+    case direct_supervisor_parent(Pid) of
+        {ok, ParentPid, _Children} -> [ParentPid | verified_ancestor_prefix(ParentPid)];
+        {error, _} -> []
     end.
 
--spec find_root_supervisor(Ancestors :: [term()]) -> {ok, pid()} | {error, term()}.
-find_root_supervisor(Ancestors) ->
-    do_find_root_supervisor(lists:reverse(Ancestors)).
+-spec direct_supervisor_parent(Pid :: pid()) ->
+    {ok, pid(), [ides_otp:child_tuple()]} | {error, term()}.
+direct_supervisor_parent(Pid) ->
+    case get_ancestors(Pid) of
+        {ok, [Parent | _]} -> resolve_supervisor_parent(Parent, Pid);
+        {ok, []} -> {error, no_supervisor_parent};
+        {error, no_ancestors} -> {error, no_supervisor_parent};
+        {error, no_dictionary} -> {error, no_supervisor_parent};
+        {error, _} = Error -> Error
+    end.
 
-do_find_root_supervisor([]) ->
-    {error, no_supervisor_ancestor};
-do_find_root_supervisor([Pid | Rest]) ->
-    Resolved = resolve_pid(Pid),
-    case is_supervisor_ancestor(Resolved) of
-        true -> {ok, Resolved};
-        false -> do_find_root_supervisor(Rest)
+resolve_supervisor_parent(Parent, Pid) ->
+    case safe_resolve(Parent) of
+        {ok, ParentPid} when ParentPid =:= Pid ->
+            {error, {invalid_supervisor_parent, ParentPid}};
+        {ok, ParentPid} when ParentPid =:= self() ->
+            case ides_otp:is_supervisor(ParentPid) of
+                true -> {error, calling_self};
+                false -> {error, no_supervisor_parent}
+            end;
+        {ok, ParentPid} ->
+            supervisor_children(ParentPid, Pid);
+        {error, _} ->
+            {error, no_supervisor_parent}
+    end.
+
+supervisor_children(ParentPid, Pid) ->
+    case ides_otp:which_children(ParentPid) of
+        {ok, Children} -> supervisor_children_result(ParentPid, Pid, Children);
+        {error, not_a_supervisor} -> {error, no_supervisor_parent};
+        {error, _} = Error -> Error
+    end.
+
+supervisor_children_result(ParentPid, Pid, Children) ->
+    case child_member(Pid, Children) of
+        true -> {ok, ParentPid, Children};
+        false -> {error, {target_not_found, Pid}}
+    end.
+
+-spec child_member(pid(), [ides_otp:child_tuple()]) -> boolean().
+child_member(Pid, Children) ->
+    lists:any(fun({_, Child, _, _}) -> Child =:= Pid end, Children).
+
+-spec safe_resolve(term()) -> {ok, pid()} | {error, term()}.
+safe_resolve(Term) ->
+    try resolve_pid(Term) of
+        Pid -> {ok, Pid}
+    catch
+        error:Reason -> {error, Reason}
     end.
 
 -spec resolve_pid(Pid :: term()) -> pid().
@@ -169,41 +257,29 @@ resolve_pid(Pid) when is_atom(Pid) ->
 resolve_pid(Pid) ->
     error({not_a_pid, Pid}).
 
--spec is_supervisor_ancestor(Pid :: pid() | atom()) -> boolean().
-is_supervisor_ancestor(Pid) when Pid =:= self() ->
-    false;
-is_supervisor_ancestor(Pid) when is_pid(Pid) ->
-    case erlang:process_info(Pid, [initial_call, dictionary]) of
-        [{initial_call, {supervisor, _, 1}} | _] ->
-            true;
-        [{initial_call, {proc_lib, init_p, 5}}, {dictionary, Dict}] ->
-            case proplists:get_value('$initial_call', Dict) of
-                {supervisor, _, 1} -> true;
-                _ -> false
-            end;
-        _ ->
-            false
-    end.
-
 -spec get_ancestors(Pid :: pid()) -> {ok, [term()]} | {error, term()}.
-get_ancestors(Pid) ->
+get_ancestors(Pid) when is_pid(Pid) ->
     case erlang:process_info(Pid, dictionary) of
         {dictionary, Dict} ->
             case proplists:get_value('$ancestors', Dict) of
                 undefined ->
                     {error, no_ancestors};
                 Ancestors when is_list(Ancestors) ->
-                    {ok, Ancestors}
+                    {ok, Ancestors};
+                _ ->
+                    {error, invalid_ancestors}
             end;
         undefined ->
             {error, process_not_alive};
         _ ->
             {error, no_dictionary}
-    end.
+    end;
+get_ancestors(_) ->
+    {error, not_a_pid}.
 
 -spec walk_down(RootPid :: pid(), TargetPid :: pid()) -> {ok, process()} | {error, term()}.
 walk_down(RootPid, TargetPid) when is_pid(RootPid) ->
-    case erlang:process_info(RootPid, [status]) of
+    case erlang:process_info(RootPid, status) of
         undefined ->
             {error, {process_not_alive, RootPid}};
         _ ->
@@ -219,9 +295,13 @@ walk_down(RootPid, TargetPid) when is_pid(RootPid) ->
 walk_supervisor(SupPid, TargetPid) ->
     Name = get_name(SupPid),
     Strategy = get_strategy(SupPid),
-    ChildList = supervisor:which_children(SupPid),
+    ChildList =
+        case ides_otp:which_children(SupPid) of
+            {ok, RawChildren} -> ides_otp:ordered_children(RawChildren, Strategy);
+            {error, Reason} -> error({supervisor_unavailable, SupPid, Reason})
+        end,
     Children = lists:filtermap(
-        fun(Child) -> walk_child_maybe(SupPid, Child, TargetPid) end, ChildList
+        fun(Child) -> walk_child_maybe(SupPid, Strategy, Child, TargetPid) end, ChildList
     ),
     #{
         name => Name,
@@ -232,32 +312,33 @@ walk_supervisor(SupPid, TargetPid) ->
     }.
 
 -spec walk_child_maybe(
-    SupPid :: pid(),
-    {Id :: term(), Child :: pid() | undefined | restarting, worker | supervisor, term()},
-    TargetPid :: pid()
-) ->
-    {true, process()} | false.
-walk_child_maybe(SupPid, {Id, ChildPid, Type, Modules}, TargetPid) when is_pid(ChildPid) ->
-    {true, walk_child(SupPid, {Id, ChildPid, Type, Modules}, TargetPid)};
-walk_child_maybe(_SupPid, {_Id, _ChildPid, _Type, _Modules}, _TargetPid) ->
+    pid(), supervisor_strategy(), ides_otp:child_tuple(), pid()
+) -> {true, process()} | false.
+walk_child_maybe(SupPid, Strategy, {Id, ChildPid, Type, Modules}, TargetPid) when
+    is_pid(ChildPid)
+->
+    {true, walk_child(SupPid, Strategy, {Id, ChildPid, Type, Modules}, TargetPid)};
+walk_child_maybe(_SupPid, _Strategy, {_Id, _ChildPid, _Type, _Modules}, _TargetPid) ->
     false.
 
--spec walk_child(
-    SupPid :: pid(),
-    {Id :: term(), ChildPid :: pid(), worker | supervisor, term()},
-    TargetPid :: pid()
-) ->
-    process().
-walk_child(SupPid, {Id, ChildPid, worker, _Modules}, _TargetPid) when is_pid(ChildPid) ->
+-spec walk_child(pid(), supervisor_strategy(), ides_otp:live_child_tuple(), pid()) -> process().
+walk_child(SupPid, Strategy, {Id, ChildPid, worker, _Modules}, _TargetPid) ->
     Name = get_name(ChildPid),
-    RestartType = get_restart_type(SupPid, Id),
+    RestartType = child_restart_type(SupPid, Strategy, Id, ChildPid),
     #{name => Name, pid => ChildPid, type => worker, restart_type => RestartType};
-walk_child(SupPid, {Id, ChildPid, supervisor, _Modules}, TargetPid) when is_pid(ChildPid) ->
-    RestartType = get_restart_type(SupPid, Id),
+walk_child(SupPid, Strategy, {Id, ChildPid, supervisor, _Modules}, TargetPid) ->
+    RestartType = child_restart_type(SupPid, Strategy, Id, ChildPid),
     ChildTree = walk_supervisor(ChildPid, TargetPid),
-    ChildTree#{restart_type => RestartType};
-walk_child(_SupPid, {Id, ChildPid, _Type, _Modules}, _TargetPid) ->
-    error({unexpected_child_state, Id, ChildPid}).
+    ChildTree#{restart_type => RestartType}.
+
+-spec child_restart_type(pid(), supervisor_strategy(), term(), pid()) -> child_restart_type().
+child_restart_type(SupPid, Strategy, Id, ChildPid) ->
+    Key = child_spec_key(Strategy, Id, ChildPid),
+    restart_type_from_spec(ides_otp:child_spec(SupPid, Key, Strategy), SupPid, Key).
+
+-spec child_spec_key(supervisor_strategy(), term(), pid() | restarting | undefined) -> term().
+child_spec_key(simple_one_for_one, _Id, ChildPid) -> ChildPid;
+child_spec_key(_, Id, _ChildPid) -> Id.
 
 -spec get_name(Pid :: pid()) -> string().
 get_name(Pid) ->
@@ -284,80 +365,94 @@ format_mfa(M, F, A) ->
 
 -spec get_strategy(SupPid :: pid()) -> supervisor_strategy().
 get_strategy(SupPid) ->
-    try sys:get_state(SupPid) of
-        State when is_tuple(State) ->
-            strategy_from_state(State)
-    catch
-        _:_ -> one_for_one
+    case ides_otp:supervisor_state(SupPid) of
+        {ok, #{strategy := Strategy}} -> Strategy;
+        {error, Reason} -> error({supervisor_unavailable, SupPid, Reason})
     end.
 
--spec strategy_from_state(State :: tuple()) -> supervisor_strategy().
-strategy_from_state(State) ->
-    Second = element(2, State),
-    case Second of
-        {_Kind, _Name} when tuple_size(State) >= 3 ->
-            case element(3, State) of
-                S when is_atom(S) -> map_strategy(S);
-                _ -> one_for_one
-            end;
-        S when is_atom(S) -> map_strategy(S);
-        S when is_map(S) -> one_for_one;
-        _ ->
-            one_for_one
-    end.
-
--spec map_strategy(atom()) -> supervisor_strategy().
-map_strategy(S) when
-    S =:= one_for_one;
-    S =:= one_for_all;
-    S =:= rest_for_one;
-    S =:= simple_one_for_one
-->
-    S;
-map_strategy(_) ->
-    one_for_one.
-
+-doc "Internal restart-type lookup; lookup failures raise instead of inventing permanent.".
 -spec get_restart_type(SupPid :: pid(), Id :: term()) -> child_restart_type().
 get_restart_type(SupPid, Id) ->
-    case supervisor:get_childspec(SupPid, Id) of
-        {ok, #{restart := RestartType}} ->
-            RestartType;
-        {ok, {Id, _StartFunc, RestartType, _Shutdown, _Type, _Modules}} ->
-            RestartType;
-        _ ->
-            permanent
-    end.
+    restart_type_from_spec(ides_otp:child_spec(SupPid, Id), SupPid, Id).
+
+restart_type_from_spec({ok, #{restart := RestartType}}, _SupPid, _Key) ->
+    RestartType;
+restart_type_from_spec({error, Reason}, SupPid, Key) ->
+    error({child_spec_unavailable, SupPid, Key, Reason}).
 
 %% --- Parent info ---
 
 -spec parent_info(Pid :: pid()) -> {ok, parent_info()} | {error, term()}.
-parent_info(Pid) ->
-    case get_ancestors(Pid) of
-        {ok, Ancestors} when Ancestors =/= [] ->
-            [Parent | _] = Ancestors,
-            ParentPid = resolve_pid(Parent),
-            Strategy = get_strategy(ParentPid),
-            Children = supervisor:which_children(ParentPid),
-            ChildPids = child_pids(Children),
-            Pos = child_position(Pid, ChildPids),
-            {ok, #{
-                sup_pid => ParentPid,
-                sup_strategy => Strategy,
-                child_pids => ChildPids,
-                target_position => Pos
-            }};
-        _ ->
-            {error, no_ancestors}
+parent_info(Pid) when is_pid(Pid) ->
+    case direct_supervisor_parent(Pid) of
+        {ok, ParentPid, RawChildren} ->
+            case ides_otp:supervisor_state(ParentPid) of
+                {ok, #{strategy := Strategy}} ->
+                    Ordered = ides_otp:ordered_children(RawChildren, Strategy),
+                    Children = [runtime_child_info(ParentPid, Strategy, Child) || Child <- Ordered],
+                    case target_details(Pid, Children) of
+                        {ok, Position, #{restart_type := RestartType}} ->
+                            {ok, #{
+                                sup_pid => ParentPid,
+                                sup_strategy => Strategy,
+                                target_pid => Pid,
+                                target_restart_type => RestartType,
+                                target_position => Position,
+                                children => Children,
+                                child_pids => child_pids(Children)
+                            }};
+                        {ok, _Position, _MissingMetadata} ->
+                            {error, {target_child_spec_unavailable, Pid}};
+                        {error, _} = Error ->
+                            Error
+                    end;
+                {error, _} = Error ->
+                    Error
+            end;
+        {error, no_supervisor_parent} ->
+            {error, no_supervisor_parent};
+        {error, _} = Error ->
+            Error
+    end;
+parent_info(_) ->
+    {error, not_a_pid}.
+
+-spec runtime_child_info(pid(), supervisor_strategy(), ides_otp:child_tuple()) ->
+    child_runtime_info().
+runtime_child_info(SupPid, Strategy, {Id, Child, Type, Modules}) ->
+    {Pid, Phase} = child_phase(Child),
+    Key = child_spec_key(Strategy, Id, Child),
+    Base = #{id => Id, pid => Pid, phase => Phase, type => Type, modules => Modules},
+    case ides_otp:child_spec(SupPid, Key, Strategy) of
+        {ok, #{restart := RestartType, shutdown := Shutdown}} ->
+            Base#{restart_type => RestartType, shutdown => Shutdown};
+        {error, _} ->
+            %% A concurrently deleted sibling must not invent metadata. The
+            %% target is checked by parent_info/1 and init_analysis retries
+            %% missing sibling metadata before using it.
+            Base
     end.
 
--spec child_position(Pid :: pid(), Children :: [{term(), pid()}]) -> pos_integer().
-child_position(Pid, Children) ->
-    child_position(Pid, Children, 1).
+-spec child_phase(pid() | restarting | undefined) ->
+    {pid() | undefined, running | restarting | undefined}.
+child_phase(Child) when is_pid(Child) -> {Child, running};
+child_phase(restarting) -> {undefined, restarting};
+child_phase(undefined) -> {undefined, undefined}.
 
-child_position(Pid, [{_, Pid} | _], N) -> N;
-child_position(Pid, [_ | Rest], N) -> child_position(Pid, Rest, N + 1);
-child_position(_Pid, [], _N) -> 1.
+-spec target_details(pid(), [child_runtime_info()]) ->
+    {ok, pos_integer(), child_runtime_info()} | {error, term()}.
+target_details(Pid, Children) ->
+    target_details(Pid, Children, 1).
 
--spec child_pids(Children :: [term()]) -> [{term(), pid()}].
+-spec target_details(pid(), [child_runtime_info()], pos_integer()) ->
+    {ok, pos_integer(), child_runtime_info()} | {error, term()}.
+target_details(Pid, [#{pid := Pid} = Child | _], Position) ->
+    {ok, Position, Child};
+target_details(Pid, [_ | Rest], Position) ->
+    target_details(Pid, Rest, Position + 1);
+target_details(Pid, [], _Position) ->
+    {error, {target_not_found, Pid}}.
+
+-spec child_pids([child_runtime_info()]) -> [{term(), pid()}].
 child_pids(Children) ->
-    [{Id, Pid} || {Id, Pid, _Type, _Mods} <- Children, is_pid(Pid)].
+    [{Id, Pid} || #{id := Id, pid := Pid} <- Children, is_pid(Pid)].
