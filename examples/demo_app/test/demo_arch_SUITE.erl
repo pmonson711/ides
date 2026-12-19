@@ -105,8 +105,8 @@ web_sup_children_order_test(_Config) ->
     WebChildren = maps:get(children, WebSup),
     ?assertEqual(2, length(WebChildren)),
     [First, Second] = WebChildren,
-    ?assertEqual("demo_handler_sup", maps:get(name, First)),
-    ?assertEqual("demo_router", maps:get(name, Second)).
+    ?assertEqual("demo_router", maps:get(name, First)),
+    ?assertEqual("demo_handler_sup", maps:get(name, Second)).
 
 %% --- Helpers ---
 
