@@ -1,3 +1,24 @@
+## [Unreleased]
+
+### 🐛 Bug Fixes
+
+- Correct runtime supervision ordering, root-supervisor inspection, restart reasons, restart-intensity accounting, and simple-one-for-one child metadata on supported OTP versions
+- Exclude self and temporary children from invalid cascade-killer relationships and preserve complete link/monitor and init-analysis information
+- Make BEAM loading and static supervisor parsing fail with explicit diagnostics instead of crashes, fabricated children, or silently incomplete trees
+- Distinguish static child instances by ID, handle cycles and omitted OTP defaults correctly, and fix static/root formatting and query behavior
+- Repair TLA+ startup reachability, restart-window transitions, supervisor triggers, and rest-for-one properties
+- Make unit fixtures hermetic and strengthen OTP-conformance assertions
+
+### 🚀 Features
+
+- Add mise-driven OTP 27/28/29 test tasks with isolated build directories
+- Add portable, checksum-verified TLA+ model and reachability runners
+- Expand CI across OTP versions and enforce formatting, coverage, Dialyzer, EqWAlizer, and model checks
+
+### 📚 Documentation
+
+- Document static analysis, the escript, supported OTP versions, structured errors, and local matrix testing
+
 ## [0.4.2] - 2026-08-03
 
 ### 🚀 Features
