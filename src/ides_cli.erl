@@ -7,7 +7,6 @@
 
 -doc "Escript entry point.".
 -spec main([string()]) -> no_return().
-
 main(Args) ->
     case run(Args) of
         {ok, Out} ->
@@ -22,10 +21,11 @@ main(Args) ->
 Run the CLI, returning the output and an implied exit code so the logic is testable.
 
 Returns `{ok, iolist()}` for exit 0, or `{error, iolist(), Code}` where the iolist
-goes to stderr and Code is `1` (runtime) or `2` (usage).
+goes to stderr and Code is `1` (runtime) or `2` (usage). `--warnings` includes
+non-fatal loader/parser diagnostics. A module target selects every instance;
+a child ID or slash-separated tree path selects one exact node.
 """.
 -spec run([string()]) -> {ok, iolist()} | {error, iolist(), 1 | 2}.
-
 run(Args) ->
     case parse_args(Args) of
         help ->
@@ -44,16 +44,17 @@ execute(#{project := Project} = Opts) ->
     case discover_ebins(Project, Deps) of
         {ok, Beams} ->
             case ides_static:supervisor_tree(Beams) of
-                {ok, #{tree := Tree, warnings := Warnings}} ->
-                    case render_tree(Opts, #{tree => Tree, warnings => Warnings}) of
+                {ok, #{tree := _Tree, warnings := Warnings} = T} ->
+                    Errors = maps:get(errors, T, []),
+                    case render_tree(Opts, T) of
                         {ok, TreeOut} ->
-                            WarnOut = maybe_warnings(Opts, Warnings),
-                            {ok, [TreeOut, WarnOut]};
+                            DiagnosticsOut = maybe_diagnostics(Opts, Errors, Warnings),
+                            {ok, [TreeOut, DiagnosticsOut]};
                         {error, Msg} ->
                             {error, Msg}
                     end;
-                {error, Reason} ->
-                    {error, "static analysis failed: " ++ format_reason(Reason)}
+                {error, Failure} ->
+                    {error, format_failure(Failure, Opts)}
             end;
         {error, Msg} ->
             {error, Msg}
@@ -61,26 +62,98 @@ execute(#{project := Project} = Opts) ->
 
 render_tree(#{target := Target}, T) when Target =/= undefined ->
     case ides_static:find_by_target(Target, T) of
-        {ok, Mod} -> {ok, ides_static:format(Mod, T)};
-        {error, not_found} -> {error, "target '" ++ Target ++ "' not found"}
+        {ok, Selector} ->
+            {ok, ides_static:format(Selector, T)};
+        {error, not_found} ->
+            {error, "target '" ++ Target ++ "' not found"};
+        {error, {ambiguous_target, _}} ->
+            {
+                error,
+                "target '" ++ Target ++ "' is ambiguous; use a slash-separated tree path"
+            }
     end;
 render_tree(_Opts, T) ->
     {ok, ides_static:format_tree(T)}.
 
-maybe_warnings(#{warnings := true}, Warnings) ->
-    format_warnings(Warnings);
-maybe_warnings(_Opts, _Warnings) ->
+maybe_diagnostics(#{warnings := true}, Errors, Warnings) ->
+    [format_diagnostic(D) || D <- Errors ++ Warnings];
+maybe_diagnostics(_Opts, _Errors, _Warnings) ->
     "".
 
-format_warnings(Warnings) ->
-    [format_warning(W) || W <- Warnings].
+format_failure(#{errors := Errors} = Failure, Opts) ->
+    Reason = maps:get(reason, Failure, static_analysis_failed),
+    Warnings = maps:get(warnings, Failure, []),
+    WarningOut =
+        case maps:get(warnings, Opts, false) of
+            true -> [format_diagnostic(D) || D <- Warnings];
+            false -> ""
+        end,
+    [
+        "static analysis failed (",
+        format_reason(Reason),
+        ")\n",
+        [format_diagnostic(D) || D <- Errors],
+        WarningOut
+    ].
 
-format_warning({dynamic_child_spec, M}) ->
+format_diagnostic(#{severity := Severity, reason := Reason} = Diagnostic) ->
+    [
+        "ides: ",
+        atom_to_list(Severity),
+        ": ",
+        diagnostic_location(Diagnostic),
+        format_reason(Reason),
+        "\n"
+    ];
+format_diagnostic({dynamic_child_spec, M}) ->
     io_lib:format("ides: warning: dynamic child spec: ~p~n", [M]);
-format_warning({unresolvable_module, M}) ->
+format_diagnostic({unresolvable_module, M}) ->
     io_lib:format("ides: warning: unresolvable module: ~p~n", [M]);
-format_warning({missing_behaviour, M}) ->
-    io_lib:format("ides: warning: missing behaviour: ~p~n", [M]).
+format_diagnostic({missing_behaviour, M}) ->
+    io_lib:format("ides: warning: missing behaviour: ~p~n", [M]);
+format_diagnostic({unknown_children, M}) ->
+    io_lib:format("ides: warning: children unknown: ~p~n", [M]);
+format_diagnostic({unparseable_supervisor, M, Reason}) ->
+    io_lib:format("ides: warning: unparseable supervisor ~p: ~s~n", [M, format_reason(Reason)]);
+format_diagnostic({cyclic_supervisor, Path}) ->
+    io_lib:format("ides: warning: cyclic supervisor reference: ~p~n", [Path]);
+format_diagnostic(Other) ->
+    io_lib:format("ides: error: ~s~n", [format_reason(Other)]).
+
+diagnostic_location(Diagnostic) ->
+    Source =
+        case maps:find(source, Diagnostic) of
+            {ok, Value} -> [format_source(Value), ": "];
+            error -> ""
+        end,
+    Module =
+        case maps:find(module, Diagnostic) of
+            {ok, M} when Source =:= "" -> io_lib:format("~p: ", [M]);
+            {ok, M} -> io_lib:format("module ~p: ", [M]);
+            error -> ""
+        end,
+    Stage =
+        case maps:find(stage, Diagnostic) of
+            {ok, load} -> "loading: ";
+            {ok, parse} -> "parsing: ";
+            {ok, graph} -> "building graph: ";
+            error -> ""
+        end,
+    [Source, Module, Stage].
+
+format_source(binary_beam) ->
+    "<binary BEAM>";
+format_source({binary_beam, Module}) ->
+    lists:flatten(io_lib:format("<binary BEAM ~p>", [Module]));
+format_source(Source) when is_binary(Source) ->
+    unicode:characters_to_list(Source);
+format_source(Source) when is_list(Source) ->
+    case io_lib:printable_unicode_list(Source) of
+        true -> Source;
+        false -> lists:flatten(io_lib:format("~p", [Source]))
+    end;
+format_source(Source) ->
+    lists:flatten(io_lib:format("~p", [Source])).
 
 discover_ebins(Project, Deps) ->
     AppSrcFiles = filelib:wildcard(filename:join([Project, "src", "*.app.src"])),

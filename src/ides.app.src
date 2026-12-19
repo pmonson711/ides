@@ -1,9 +1,9 @@
 {application,ides,
-             [{description,"An OTP library"},
+             [{description,"Supervision-tree and failure-domain analysis for OTP"},
               {vsn,"0.4.2"},
               {registered,[]},
-              {applications,[kernel,stdlib]},
+              {applications,[kernel,stdlib,syntax_tools]},
               {env,[]},
               {modules,[]},
               {licenses,["Apache-2.0"]},
-               {links,[{"GitHub","https://github.com/pmonson711/ides"}]}]}.
+              {links,[{"GitHub","https://github.com/pmonson711/ides"}]}]}.

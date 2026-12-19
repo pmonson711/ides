@@ -88,6 +88,8 @@ format_supervisor_node(TargetPid, Name, Pid, Depth, Anno, Children) ->
     ].
 
 -spec prefix(TargetPid :: pid(), Pid :: pid(), Depth :: non_neg_integer()) -> [string()].
+prefix(TargetPid, TargetPid, 0) ->
+    ["* "];
 prefix(_TargetPid, _Pid, 0) ->
     [""];
 prefix(TargetPid, Pid, Depth) ->
@@ -115,8 +117,8 @@ intensity_suffix(Pid) ->
     case ides_march:intensity_info(Pid) of
         {ok, #{max_restarts := MaxR, max_period := MaxT, current_count := Count}} ->
             io_lib:format(", ~p/~p in ~ps", [Count, MaxR, MaxT]);
-        {ok, #{max_restarts := MaxR, max_period := MaxT}} ->
-            io_lib:format(", max ~p/~ps", [MaxR, MaxT])
+        {error, _} ->
+            ""
     end.
 
 -doc """
@@ -163,8 +165,6 @@ format_init_analysis(#{
     SupLine = format_sup_header(SupPid, Strategy, Intensity),
     ChildrenLines = [format_child_info(C, TargetPid) || C <- Children],
     Footer = format_budget_footer(Budget, WorstCase),
-    % elp:ignore W0074
-    % eqwalizer:ignore
     [
         SupLine,
         io_lib:format("Total children: ~p~n", [Total]),
@@ -191,8 +191,8 @@ print_init_analysis(Result) ->
 format_sup_header(SupPid, Strategy, Intensity) ->
     SupName = pid_to_list(SupPid),
     case Intensity of
-        #{max_restarts := MaxR, max_period := MaxT, current_count := Count} ->
-            Remaining = max(0, MaxR - Count),
+        #{max_restarts := MaxR, max_period := MaxT, current_count := Count} = Info ->
+            Remaining = maps:get(remaining, Info, max(0, MaxR - Count)),
             io_lib:format(
                 "Supervisor: ~s (~s, max ~p/~ps, ~p restarts remaining)~n",
                 [SupName, atom_to_list(Strategy), MaxR, MaxT, Remaining]
@@ -211,6 +211,7 @@ format_child_info(
         pid := Pid,
         restart_type := RestartType,
         shutdown := Shutdown,
+        phase := Phase,
         counts_against_intensity := Counts
     },
     TargetPid
@@ -223,17 +224,27 @@ format_child_info(
     IdStr = io_lib:format("~p", [Id]),
     ShutdownStr =
         case Shutdown of
+            brutal_kill -> "brutal_kill";
             infinity -> "infinity";
-            Ms when is_integer(Ms) -> io_lib:format("~p", [Ms])
+            Ms when is_integer(Ms) -> io_lib:format("~p", [Ms]);
+            Other -> io_lib:format("~p", [Other])
+        end,
+    PhaseStr =
+        case Phase of
+            running -> "";
+            restarting -> ", phase=restarting";
+            undefined -> ", phase=undefined"
         end,
     Anno =
         case {Counts, RestartType} of
             {false, _} ->
-                io_lib:format("(~s, shutdown=~s)    never restarted", [
-                    atom_to_list(RestartType), ShutdownStr
+                io_lib:format("(~s, shutdown=~s~s)    never restarted", [
+                    atom_to_list(RestartType), ShutdownStr, PhaseStr
                 ]);
             _ ->
-                io_lib:format("(~s, shutdown=~s)", [atom_to_list(RestartType), ShutdownStr])
+                io_lib:format("(~s, shutdown=~s~s)", [
+                    atom_to_list(RestartType), ShutdownStr, PhaseStr
+                ])
         end,
     ["    ", Marker, IdStr, "  ", Anno].
 

@@ -2,202 +2,127 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
-%% --- one_for_one ---
-one_for_one_topology_test_() ->
+one_for_one_topology_test() ->
     Children = [
-        #{
-            id => my_server,
-            start => {ides_test_sup, start_child, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        },
-        #{
-            id => my_statem,
-            start => {ides_test_sup, start_child, []},
-            restart => transient,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        }
+        named_spec(top_o4o_server, my_server, permanent),
+        named_spec(top_o4o_statem, my_statem, transient)
     ],
-    run_topology(test_o4o, one_for_one, Children, my_statem, [
-        fun(Output) ->
-            ?assert(string:find(Output, "one_for_one") =/= nomatch)
-        end,
-        fun(Output) ->
-            ?assert(string:find(Output, "permanent") =/= nomatch)
-        end,
-        fun(Output) ->
-            ?assert(string:find(Output, "transient") =/= nomatch)
-        end,
-        fun(Output) ->
-            assert_target_line_contains("transient", Output)
-        end,
-        fun(Output) ->
-            assert_line_count(3, Output)
-        end
-    ]).
+    with_sup(topology_o4o_sup, one_for_one, Children, fun(_Sup) ->
+        Target = registered_pid(my_statem),
+        {ok, Tree} = ides:ancestors(Target),
+        ?assertEqual(
+            "topology_o4o_sup (one_for_one, 0/1 in 5s)\n"
+            "    my_server (permanent)\n"
+            "  * my_statem (transient)\n",
+            lists:flatten(ides:format(Target, Tree))
+        )
+    end).
 
-%% --- one_for_all ---
-one_for_all_topology_test_() ->
+one_for_all_topology_test() ->
     Children = [
-        #{
-            id => worker_1,
-            start => {ides_test_sup, start_child, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        },
-        #{
-            id => worker_2,
-            start => {ides_test_sup, start_child, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        },
-        #{
-            id => cache,
-            start => {ides_test_sup, start_child, []},
-            restart => temporary,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        }
+        named_spec(top_o4a_worker_1, worker_1, permanent),
+        named_spec(top_o4a_worker_2, worker_2, permanent),
+        named_spec(top_o4a_cache, cache, temporary)
     ],
-    run_topology(test_o4a, one_for_all, Children, worker_2, [
-        fun(Output) ->
-            ?assert(string:find(Output, "one_for_all") =/= nomatch)
-        end,
-        fun(Output) ->
-            ?assert(string:find(Output, "temporary") =/= nomatch)
-        end,
-        fun(Output) ->
-            assert_target_line_contains("permanent", Output)
-        end,
-        fun(Output) ->
-            assert_line_count(4, Output)
-        end
-    ]).
+    with_sup(topology_o4a_sup, one_for_all, Children, fun(_Sup) ->
+        Target = registered_pid(worker_2),
+        {ok, Tree} = ides:ancestors(Target),
+        ?assertEqual(
+            [registered_pid(worker_1), registered_pid(worker_2), registered_pid(cache)],
+            [maps:get(pid, C) || C <- maps:get(children, Tree)]
+        ),
+        ?assertEqual(
+            "topology_o4a_sup (one_for_all, 0/1 in 5s)\n"
+            "    worker_1 (permanent)\n"
+            "  * worker_2 (permanent)\n"
+            "    cache (temporary)\n",
+            lists:flatten(ides:format(Target, Tree))
+        )
+    end).
 
-%% --- rest_for_one ---
-rest_for_one_topology_test_() ->
+rest_for_one_topology_test() ->
     Children = [
-        #{
-            id => startup,
-            start => {ides_test_sup, start_child, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        },
-        #{
-            id => process,
-            start => {ides_test_sup, start_child, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        },
-        #{
-            id => cleanup,
-            start => {ides_test_sup, start_child, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [ides_test_sup]
-        }
+        named_spec(top_r4o_startup, startup, permanent),
+        named_spec(top_r4o_process, process, permanent),
+        named_spec(top_r4o_cleanup, cleanup, transient)
     ],
-    run_topology(test_r4o, rest_for_one, Children, process, [
-        fun(Output) ->
-            ?assert(string:find(Output, "rest_for_one") =/= nomatch)
-        end,
-        fun(Output) ->
-            assert_line_count(4, Output)
-        end
-    ]).
+    with_sup(topology_r4o_sup, rest_for_one, Children, fun(_Sup) ->
+        Target = registered_pid(process),
+        {ok, Tree} = ides:ancestors(Target),
+        ?assertEqual(
+            [registered_pid(startup), registered_pid(process), registered_pid(cleanup)],
+            [maps:get(pid, C) || C <- maps:get(children, Tree)]
+        ),
+        ?assertEqual(
+            "topology_r4o_sup (rest_for_one, 0/1 in 5s)\n"
+            "    startup (permanent)\n"
+            "  * process (permanent)\n"
+            "    cleanup (transient)\n",
+            lists:flatten(ides:format(Target, Tree))
+        )
+    end).
 
-%% --- simple_one_for_one ---
-simple_one_for_one_topology_test_() ->
-    ChildTemplate = #{
+simple_one_for_one_topology_test() ->
+    Template = #{
         id => handler,
         start => {ides_test_sup, start_child, []},
-        restart => permanent,
+        restart => temporary,
         shutdown => 5000,
         type => worker,
         modules => [ides_test_sup]
     },
-    {setup,
-        fun() ->
-            {ok, SupPid} = ides_test_sup:start_link(test_s4o, simple_one_for_one, [ChildTemplate]),
-            unlink(SupPid),
-            {ok, _} = supervisor:start_child(test_s4o, []),
-            {ok, _} = supervisor:start_child(test_s4o, []),
-            SupPid
-        end,
-        fun(SupPid) ->
-            exit(SupPid, shutdown)
-        end,
-        fun(SupPid) ->
-            ?_test(assert_simple_one_for_one_output(SupPid))
-        end}.
+    with_sup(topology_simple_sup, simple_one_for_one, [Template], fun(Sup) ->
+        First = start_dynamic_child(Sup),
+        Second = start_dynamic_child(Sup),
+        {ok, Tree} = ides:ancestors(First),
+        Children = maps:get(children, Tree),
+        ?assertEqual(lists:sort([First, Second]), lists:sort([maps:get(pid, C) || C <- Children])),
+        ?assertEqual([temporary, temporary], [maps:get(restart_type, C) || C <- Children]),
+        ChildLines = lists:flatten([
+            case maps:get(pid, Child) =:= First of
+                true -> "  * ides_test_sup:child_init/1 (temporary)\n";
+                false -> "    ides_test_sup:child_init/1 (temporary)\n"
+            end
+         || Child <- Children
+        ]),
+        ?assertEqual(
+            "topology_simple_sup (simple_one_for_one, 0/1 in 5s)\n" ++ ChildLines,
+            lists:flatten(ides:format(First, Tree))
+        )
+    end).
 
-%% --- helpers ---
+named_spec(Id, Name, Restart) ->
+    #{
+        id => Id,
+        start => {ides_test_sup, start_named_child, [Name]},
+        restart => Restart,
+        shutdown => 5000,
+        type => worker,
+        modules => [ides_test_sup]
+    }.
 
-run_topology(Name, Strategy, Children, TargetId, Checks) ->
-    {setup,
-        fun() ->
-            {ok, SupPid} = ides_test_sup:start_link(Name, Strategy, Children),
-            unlink(SupPid),
-            SupPid
-        end,
-        fun(SupPid) ->
-            exit(SupPid, shutdown)
-        end,
-        fun(SupPid) ->
-            ?_test(run_topology_test(SupPid, TargetId, Checks))
-        end}.
+with_sup(Name, Strategy, Children, Fun) ->
+    {ok, Sup} = ides_test_sup:start_link(Name, Strategy, Children),
+    unlink(Sup),
+    Ref = erlang:monitor(process, Sup),
+    try
+        Fun(Sup)
+    after
+        exit(Sup, kill),
+        receive
+            {'DOWN', Ref, process, Sup, _} -> ok
+        after 5000 -> error({cleanup_timeout, Sup})
+        end
+    end.
 
-%% --- internal helpers ---
+-spec registered_pid(atom()) -> pid().
+registered_pid(Name) ->
+    Pid = erlang:whereis(Name),
+    true = is_pid(Pid),
+    Pid.
 
-assert_simple_one_for_one_output(SupPid) ->
-    Children = supervisor:which_children(SupPid),
-    ?assertEqual(2, length(Children)),
-    [_Child1, Child2] = Children,
-    {_Id, TargetPid, _Type, _Mods} = Child2,
-    true = is_pid(TargetPid),
-    {ok, Tree} = ides:ancestors(TargetPid),
-    Output = lists:flatten(ides:format(TargetPid, Tree)),
-    ?assert(string:find(Output, "simple_one_for_one") =/= nomatch),
-    TargetLines = [
-        L
-     || L <- string:split(Output, "\n", all),
-        string:prefix(L, "  * ") =/= nomatch
-    ],
-    ?assertEqual(1, length(TargetLines)).
-
-run_topology_test(SupPid, TargetId, Checks) ->
-    [Child] = lists:filter(
-        fun({Id, _, _, _}) -> Id =:= TargetId end,
-        supervisor:which_children(SupPid)
-    ),
-    {_Id, TargetPid, _Type, _Mods} = Child,
-    true = is_pid(TargetPid),
-    {ok, Tree} = ides:ancestors(TargetPid),
-    Output = lists:flatten(ides:format(TargetPid, Tree)),
-    [Check(Output) || Check <- Checks].
-
-assert_target_line_contains(Substring, Output) ->
-    [TL | _] = [
-        L
-     || L <- string:split(Output, "\n", all),
-        string:prefix(L, "  * ") =/= nomatch
-    ],
-    ?assert(string:find(TL, Substring) =/= nomatch).
-
-assert_line_count(Expected, Output) ->
-    Lines = string:split(string:trim(Output, trailing), "\n", all),
-    ?assertEqual(Expected, length(Lines)).
+-spec start_dynamic_child(pid()) -> pid().
+start_dynamic_child(Sup) ->
+    {ok, Pid} = supervisor:start_child(Sup, []),
+    true = is_pid(Pid),
+    Pid.

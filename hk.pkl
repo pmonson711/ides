@@ -3,11 +3,11 @@ import "package://github.com/jdx/hk/releases/download/v1.53.0/hk@1.53.0#/Builtin
 
 local linters = new Mapping<String, Step> {
     ["rebar3-compile"] {
-      glob = List("**.*{erl,hrl}", "rebar.config")
-      check = "rebar3 do xref, lint {{ files }}"
+      glob = List("**/*.{erl,hrl}", "rebar.config")
+      check = "rebar3 do xref, lint"
     }
     ["rebar3-test"] {
-      glob = List("**.*{erl,hrl}", "rebar.config")
+      glob = List("**/*.{erl,hrl}", "rebar.config")
       check = "rebar3 do eunit, ct"
     }
     ["rebar3-fmt"] {
@@ -17,7 +17,7 @@ local linters = new Mapping<String, Step> {
     }
     ["elp-eqwalize"] {
       glob = List("**/*.erl")
-      check = "elp eqwalize-all"
+      check = "elp eqwalize-all --bail-on-error"
     }
     // Add linters here. Examples:
     // ["prettier"] = Builtins.prettier

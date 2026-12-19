@@ -29,10 +29,10 @@ init([]) ->
         },
         #{
             id => child_3,
-            start => {static_worker, start_link, []},
+            start => {static_other_worker, start_link, []},
             restart => temporary,
             type => worker,
-            modules => [static_worker]
+            modules => [static_other_worker]
         }
     ],
     {ok, {SupFlags, Children}}.

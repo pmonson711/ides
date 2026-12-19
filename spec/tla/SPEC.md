@@ -1,95 +1,108 @@
-# TLA+ Supervisor Specs
+# Supervisor Specification Notes
 
-TLA+ specifications modeling Erlang/OTP supervisor behavior: restart
-strategies, link propagation, monitor/DOWN messages, restart-intensity
-escalation, and cascading failures.  Used as a formal design reference
-for the **ides** application.
+`SupervisorTree.tla` defines static child order, restart policy, kill graphs,
+and restart-window operators. `SupervisorModel.tla` defines the bounded state
+machine. `MC*.tla/.cfg` files instantiate concrete finite models. See
+`README.md` for commands and the expected-failure runner contract.
 
-## File Organization
+## State and startup
 
-| File | Role |
-|------|------|
-| `SupervisorTree.tla` | Static configuration: constants, type enums, tree helpers (`ParentOf`, `AncestorsOf`), `KillGraph`, `AffectedChildren`, `ShouldRestart` |
-| `SupervisorModel.tla` | Dynamic state machine: all actions (`NormalTermination`, `AbnormalTermination`, `LinkKill`, `MonitorCrash`, `SupervisorReacts`), all invariants |
-| `MC*.tla` | Model-checking instances: each configures a specific tree topology and checks a subset of invariants |
-| `MC*.cfg` | TLC configuration files declaring which invariants and spec to check |
+Each process record contains independent process state (`Running` or
+`Terminated`), exit reason (`Normal`, `Shutdown`, or `Abnormal`), process type,
+and init phase (`Idle`, `Initing`, `Running`, `InitTimedOut`, or `Retired`).
+`Running` in `init_phase` means initialization completed, not that the process
+is currently alive.
 
-## Glossary
+The root is assumed to have initialized externally. Other processes start
+`Idle/Terminated`. Initial `StartChild` actions follow declared child order and
+wait for outstanding init outcomes:
 
-**Restart strategy** — Per-supervisor policy for handling child termination:
-- `one_for_one` — only the terminated child is affected
-- `one_for_all` — all children are terminated and restarted
-- `rest_for_one` — the terminated child and all children after it (by order) are affected
-- `simple_one_for_one` — like one_for_one, but children share the same spec (dynamic)
+```text
+Idle -> Initing -> Running             (InitSuccess)
+                -> InitTimedOut        (InitTimeout)
+```
 
-**Restart type** — Per-child policy for whether restarts are attempted:
-- `permanent` — always restart regardless of exit reason
-- `transient` — restart only on abnormal exit
-- `temporary` — never restart
+A restart also enters `Initing`, but is started directly by
+`SupervisorReacts`, not by `StartChild`. Runtime normal, shutdown, and abnormal
+termination require a running process whose init completed. OTP init is
+synchronous; splitting outcomes into observable actions is a deliberate model
+abstraction for startup-timeout analysis.
 
-**MaxR** — Maximum number of restarts a supervisor may perform within its time window
-**MaxT** — Duration (in clock ticks) of the sliding restart window. Restarts older than `clock - MaxT` are forgotten.
-**MaxClock** — Upper bound on the clock variable; keeps the state space finite for model-checking.
+## Supervisor reaction
 
-**Restart window** — Per-supervisor sequence of timestamps recording recent restarts. Used to compute restart intensity: if `Count(window entries > clock - MaxT) >= MaxR`, the supervisor exceeds intensity and terminates itself.
+`SupervisorReacts(sup, trigger)` requires a running supervisor and a particular
+terminated child whose policy permits restart. No `CHOOSE` over all terminated
+children is used.
 
-**Intensity escalation** — When a supervisor exceeds its `MaxR` in `MaxT`, it terminates itself abnormally. Its parent supervisor then reacts, potentially escalating further up the tree.
+- `one_for_one` and the static `simple_one_for_one` approximation affect only
+  `trigger`.
+- `one_for_all` affects every declared child.
+- `rest_for_one` affects `trigger` and children at later positions. Earlier
+  children cannot be restart or victim entries for that reaction.
 
-**KillGraph(P)** — The set of all processes whose termination could cause P to die. Union of:
-- Ancestors (any could escalate and kill everything below)
-- Strategy-dependent siblings (OneForAll kills all, RestForOne kills later indices)
-- Linked processes (exit signals kill P if P doesn't trap exits)
-- Monitored processes (DOWN messages kill P if P doesn't handle DOWN)
+Known non-temporary affected children enter restart init. Temporary children
+never restart. Idle and retired children remain inactive. Any running subtree
+below an affected supervisor is stopped so it cannot survive independently of
+its restarted ancestor.
 
-**Affected children** — The set of children a supervisor acts on when reacting to termination. Differs by strategy: `one_for_one`/`simple_one_for_one` affect only the terminated child; `one_for_all` affects all children; `rest_for_one` affects the terminated child and all children after it.
+A temporary child, or a transient child that exited `Normal`/`Shutdown`, is
+handled separately by `NonRestartingExit`. That action changes only the
+trigger's phase to `Retired`; it cannot cause a sibling cascade. A transient
+sibling stopped by an eligible cascade is restarted because the cascade's
+synthetic shutdown is not used to rewrite its restart policy.
 
-**Link propagation** — When a process dies abnormally, all processes linked to it that don't trap exits also die. Modeled by the `LinkKill` action and the `LinkKillersOf` helper.
+## Sliding restart window
 
-**Monitor/DOWN** — When a monitored process dies, any process monitoring it that doesn't handle DOWN messages crashes. Modeled by the `MonitorCrash` action and the `MonitorKillersOf` helper.
+For supervisor `s`, timestamp `t` is live at clock `c` iff:
 
-## Invariants
+```text
+c =< t + MaxT[s]
+```
 
-| Invariant | What It Catches |
-|-----------|----------------|
-| `TypeOK` | State variables stay within their expected types and ranges |
-| `TreeWellFormed` | Tree structure is valid (no orphaned children, no cycles, root is root) |
-| `RestartTypeCorrect` | Permanent children are never left terminated with a running supervisor; transient children only restart on abnormal exit; temporary children never restart |
-| `StrategySemantics` | Supervisor's strategy is followed correctly: after `SupervisorReacts`, all affected children are either running or shouldn't be restarted |
-| `IntensityEscalation` | No running supervisor has exceeded its MaxR/MaxT restart intensity |
-| `KillGraphCorrect` | Any process killed by a supervisor reaction has some process in its kill graph that terminated first |
-| `LinkPropagationCorrect` | After a process dies abnormally, all linked non-trapping processes are terminated |
-| `MonitorCrashInKillGraph` | Processes that crash from unhandled DOWN have the dead monitored process in their kill graph |
-| `KillGraphDeep` | Every worker's full ancestor chain is in its kill graph |
-| `CascadeCorrect` | After a supervisor reacts, any terminated supervisor-child must either have its parent terminated (escalated) or be restarted |
+This matches OTP's inclusive threshold: a timestamp expires only when the clock
+is strictly greater than `t + MaxT[s]`. With discrete ticks and `MaxT = 1`, `t`
+therefore expires at `t + 2`. `RecentWindow` filters timestamps,
+`RestartCount` takes its sequence length, and `Tick` advances the clock and
+prunes all supervisors' windows. Sequence length is essential: several child
+restarts may have the same timestamp and must not collapse into a set element.
 
-## Model-Checking Scenarios
+A reaction compares `recent_count + new_restart_count > MaxR`. Consequently,
+`MaxR = N` allows exactly `N` restarts in a live window and escalates on the
+next attempt. Escalation terminates the supervisor abnormally and shuts down
+its started subtree. `MaxClock` bounds time; non-window scenarios fix it to
+zero, while `MCWindow` exercises nonzero ticks.
 
-| Config File | What It Exercises |
-|-------------|-------------------|
-| `MCOneForOne.tla` | OneForOne strategy, restart type correctness (permanent vs transient), shallow intensity limits |
-| `MCOneForAll.tla` | OneForAll strategy (all children restart together), temporary children |
-| `MCRestForOne.tla` | RestForOne strategy (ordered cascade), restart intensity |
-| `MCSimpleOneForOne.tla` | SimpleOneForOne strategy (identical to OneForOne in static tree) |
-| `MCNestedEscalation.tla` | Nested supervisors, OneForAll under OneForOne, intensity escalation |
-| `MCNestedDeep3.tla` | 3-level nested tree with mixed strategies, deep cascade verification |
-| `MCNestedDeep4.tla` | 4-level deep chain, stress-testing full depth escalation through all strategies |
-| `MCLinkKill.tla` | Link propagation: partially linked workers with mixed trap-exit settings |
-| `MCMonitorCrash.tla` | Monitor/DOWN cascade: chain of monitored processes with mixed handle-DOWN settings |
+## Links and monitors
 
-## Modeling Notes
+`AbnormalTermination` directly terminates linked running processes that do not
+trap exits. Removing the separate `LinkKill` action avoids redundant replay of
+old exit signals.
 
-**What's modeled:**
-- All four supervisor restart strategies
-- All three child restart types
-- Restart intensity with escalation (supervisor self-terminates on overflow)
-- Normal and abnormal process termination
-- Link propagation (exit signal kills linked processes that don't trap exits)
-- Monitor/DOWN propagation (dead process kills monitors that don't handle DOWN)
-- Cascading failures through nested supervisors
+Erlang monitors themselves only send `DOWN`. `CrashesOnDown[p]` explicitly
+assumes that `p` contains application code which terminates it after a
+`DOWN`. `MonitorCrash` is enabled only for victims with that assumption, and
+`MonitorKillersOf` adds only those application-code edges. No invariant or
+scenario treats an ordinary unhandled `DOWN` as inherently fatal.
 
-**What's abstracted:**
-- No message passing (only structure-level propagation)
-- No code loading or process spawning
-- Static topology — no runtime add/delete of children
-- Bounded clock for finite model-checking (MaxClock)
-- Discrete clock ticks with no real-time semantics
+## Safety invariants
+
+| Invariant | Purpose |
+|---|---|
+| `TypeAndInitCoherent` | Includes `TypeOK`; running processes completed init, and non-running init phases are terminated |
+| `TreeWellFormed` | Single parent, unique ordered children, root reachability |
+| `StartupCorrect` | Postconditions of `StartChild`, `InitSuccess`, and `InitTimeout` |
+| `RestartTypeCorrect` | Restart sets contain only eligible non-temporary direct children; non-restart exits retire correctly |
+| `StrategySemantics` | Exact affected-set membership and rest-for-one direction |
+| `IntensityEscalation` | Running supervisors never exceed the live-window budget |
+| `KillGraphCorrect` | Every supervisor-stopped victim has a terminated killer in its graph |
+| `CascadeCorrect` | Victims belong to the reacting supervisor's subtree and are terminated |
+| `LinkPropagationCorrect` | Direct abnormal termination reaches non-trapping link partners |
+| `MonitorCrashInKillGraph` | Application-assumed DOWN victims have the monitored process in their graph |
+| `KillGraphDeep` | Worker kill graphs contain all ancestors |
+
+The `history` record makes action-level invariants and exact reachability
+witnesses possible. Its `restarts`, `victims`, and `expired` fields are
+instrumentation, not additional supervisor decisions. Ordinary models must
+pass all configured invariants. Top-level `*ExpectedFailure` pairs must instead
+violate their named negative invariant with the documented witness; a parser
+or evaluation error does not count as a successful expected failure.

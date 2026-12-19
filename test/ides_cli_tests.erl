@@ -3,7 +3,16 @@
 -include_lib("eunit/include/eunit.hrl").
 
 fixture_project() ->
-    Base = "/tmp/ides_cli_fixture_" ++ integer_to_list(erlang:unique_integer([positive])),
+    Parent =
+        case os:getenv("TMPDIR") of
+            false -> "/tmp";
+            Value -> Value
+        end,
+    Base = filename:join(
+        Parent,
+        "ides_cli_fixture_" ++ os:getpid() ++ "_" ++
+            integer_to_list(erlang:unique_integer([positive, monotonic]))
+    ),
     ok = file:make_dir(Base),
     ok = file:make_dir(filename:join(Base, "src")),
     Ebin = filename:join([Base, "_build", "default", "lib", "fixture", "ebin"]),
@@ -55,82 +64,153 @@ fixture_project() ->
         fun({Name, Source}) ->
             SrcPath = filename:join([Base, "src", Name]),
             ok = file:write_file(SrcPath, Source),
-            {ok, Mod, Beam} = compile:file(SrcPath, [debug_info, binary, report, return_errors]),
-            ok = file:write_file(filename:join(Ebin, atom_to_list(Mod) ++ ".beam"), Beam)
+            compile_to_ebin(SrcPath, Ebin, [debug_info])
         end,
         Sources
     ),
     Base.
 
+compile_to_ebin(SrcPath, Ebin, Options) ->
+    {ok, Mod, Beam} = compile:file(SrcPath, [binary, report, return_errors] ++ Options),
+    true = is_atom(Mod),
+    true = is_binary(Beam),
+    ok = file:write_file(filename:join(Ebin, atom_to_list(Mod) ++ ".beam"), Beam).
+
 cleanup(Base) ->
     file:del_dir_r(Base).
 
-full_tree_test() ->
+with_fixture(Fun) ->
     Base = fixture_project(),
     try
+        Fun(Base)
+    after
+        cleanup(Base)
+    end.
+
+full_tree_test() ->
+    with_fixture(fun(Base) ->
         {ok, Out} = ides_cli:run([Base]),
         Flat = lists:flatten(Out),
-        ?assert(string:str(Flat, "static_one_for_one_sup") > 0),
-        ?assert(string:str(Flat, "worker_a") > 0),
-        ?assertEqual(0, string:str(Flat, "* "))
-    after
-        cleanup(Base)
-    end.
+        ?assert(string:find(Flat, "static_one_for_one_sup (one_for_one)") =/= nomatch),
+        ?assert(string:find(Flat, "worker_a (permanent)") =/= nomatch),
+        ?assert(
+            string:find(Flat, "static_simple_one_for_one_sup (simple_one_for_one, permanent)") =/=
+                nomatch
+        ),
+        ?assertEqual(nomatch, string:find(Flat, "* "))
+    end).
 
 target_by_module_test() ->
-    Base = fixture_project(),
-    try
+    with_fixture(fun(Base) ->
         {ok, Out} = ides_cli:run([Base, "--target", "static_worker"]),
         Flat = lists:flatten(Out),
-        ?assert(string:str(Flat, "* worker_a") > 0),
-        ?assert(string:str(Flat, "* worker_b") > 0)
-    after
-        cleanup(Base)
-    end.
+        ?assert(string:find(Flat, "* worker_a") =/= nomatch),
+        ?assert(string:find(Flat, "* worker_b") =/= nomatch),
+        ?assert(string:find(Flat, "* static_worker (temporary)") =/= nomatch)
+    end).
 
-target_by_id_test() ->
-    Base = fixture_project(),
-    try
+target_by_id_marks_only_requested_instance_test() ->
+    with_fixture(fun(Base) ->
         {ok, Out} = ides_cli:run([Base, "--target", "worker_a"]),
         Flat = lists:flatten(Out),
-        ?assert(string:str(Flat, "* worker_a") > 0)
-    after
-        cleanup(Base)
-    end.
+        ?assert(string:find(Flat, "* worker_a") =/= nomatch),
+        ?assertEqual(nomatch, string:find(Flat, "* worker_b")),
+        ?assertEqual(nomatch, string:find(Flat, "* static_worker"))
+    end).
+
+target_by_tree_path_test() ->
+    with_fixture(fun(Base) ->
+        {ok, Out} = ides_cli:run([
+            Base,
+            "--target",
+            "static_one_for_one_sup/worker_b"
+        ]),
+        Flat = lists:flatten(Out),
+        ?assert(string:find(Flat, "* worker_b") =/= nomatch),
+        ?assertEqual(nomatch, string:find(Flat, "* worker_a"))
+    end).
 
 target_not_found_test() ->
-    Base = fixture_project(),
-    try
-        ?assertMatch({error, _, 1}, ides_cli:run([Base, "--target", "nope"]))
-    after
-        cleanup(Base)
-    end.
+    with_fixture(fun(Base) ->
+        {error, Out, 1} = ides_cli:run([Base, "--target", "nope"]),
+        ?assert(string:find(lists:flatten(Out), "target 'nope' not found") =/= nomatch)
+    end).
 
 warnings_flag_test() ->
-    Base = fixture_project(),
-    try
+    with_fixture(fun(Base) ->
         {ok, Out} = ides_cli:run([Base, "--warnings"]),
         Flat = lists:flatten(Out),
         ?assert(
-            string:str(
+            string:find(
                 Flat,
-                "ides: warning: dynamic child spec: "
-                "static_simple_one_for_one_sup"
-            ) > 0
+                "ides: warning: dynamic child spec: static_simple_one_for_one_sup"
+            ) =/= nomatch
         )
-    after
-        cleanup(Base)
-    end.
+    end).
 
 no_warnings_by_default_test() ->
-    Base = fixture_project(),
-    try
+    with_fixture(fun(Base) ->
         {ok, Out} = ides_cli:run([Base]),
+        ?assertEqual(nomatch, string:find(lists:flatten(Out), "warning:"))
+    end).
+
+partial_loader_error_is_visible_with_warnings_test() ->
+    with_fixture(fun(Base) ->
+        Ebin = filename:join([Base, "_build", "default", "lib", "fixture", "ebin"]),
+        ok = file:write_file(filename:join(Ebin, "broken.beam"), <<"broken">>),
+        {ok, Out} = ides_cli:run([Base, "--warnings"]),
         Flat = lists:flatten(Out),
-        ?assertEqual(0, string:str(Flat, "warning:"))
-    after
-        cleanup(Base)
-    end.
+        ?assert(string:find(Flat, "static_one_for_one_sup") =/= nomatch),
+        ?assert(string:find(Flat, "ides: error:") =/= nomatch),
+        ?assert(string:find(Flat, "broken.beam") =/= nomatch),
+        ?assert(string:find(Flat, "loading:") =/= nomatch)
+    end).
+
+fatal_loader_error_does_not_print_empty_success_test() ->
+    with_fixture(fun(Base) ->
+        Ebin = filename:join([Base, "_build", "default", "lib", "fixture", "ebin"]),
+        lists:foreach(
+            fun(Path) -> ok = file:delete(Path) end,
+            filelib:wildcard(filename:join(Ebin, "*.beam"))
+        ),
+        ok = file:write_file(filename:join(Ebin, "broken.beam"), <<"broken">>),
+        {error, Out, 1} = ides_cli:run([Base]),
+        Flat = lists:flatten(Out),
+        ?assert(string:find(Flat, "static analysis failed") =/= nomatch),
+        ?assert(string:find(Flat, "broken.beam") =/= nomatch),
+        ?assertEqual(nomatch, string:find(Flat, "worker_a (permanent)"))
+    end).
+
+fatal_parser_errors_are_clear_test() ->
+    with_fixture(fun(Base) ->
+        Ebin = filename:join([Base, "_build", "default", "lib", "fixture", "ebin"]),
+        compile_to_ebin(filename:join([Base, "src", "static_one_for_one_sup.erl"]), Ebin, []),
+        compile_to_ebin(
+            filename:join([Base, "src", "static_simple_one_for_one_sup.erl"]), Ebin, []
+        ),
+        {error, Out, 1} = ides_cli:run([Base, "--warnings"]),
+        Flat = lists:flatten(Out),
+        ?assert(string:find(Flat, "parsing:") =/= nomatch),
+        ?assert(string:find(Flat, "no_debug_info") =/= nomatch),
+        ?assert(string:find(Flat, "static analysis failed") =/= nomatch)
+    end).
+
+deps_option_includes_dependency_beams_test() ->
+    with_fixture(fun(Base) ->
+        DepEbin = filename:join([Base, "_build", "default", "lib", "dep", "ebin"]),
+        ok = filelib:ensure_dir(filename:join(DepEbin, "placeholder")),
+        DepSrc = filename:join(Base, "dep_sup.erl"),
+        ok = file:write_file(
+            DepSrc,
+            "-module(dep_sup).\n-behaviour(supervisor).\n-export([init/1]).\n"
+            "init([]) -> {ok, {#{}, []}}.\n"
+        ),
+        compile_to_ebin(DepSrc, DepEbin, [debug_info]),
+        {ok, WithoutDeps} = ides_cli:run([Base]),
+        ?assertEqual(nomatch, string:find(lists:flatten(WithoutDeps), "dep_sup")),
+        {ok, WithDeps} = ides_cli:run([Base, "--deps"]),
+        ?assert(string:find(lists:flatten(WithDeps), "dep_sup (one_for_one)") =/= nomatch)
+    end).
 
 help_test() ->
     ?assertMatch({ok, _}, ides_cli:run(["--help"])),
@@ -143,13 +223,10 @@ unknown_flag_usage_error_test() ->
     ?assertMatch({error, _, 2}, ides_cli:run(["--bogus", "x"])).
 
 missing_build_test() ->
-    Base = fixture_project(),
-    try
+    with_fixture(fun(Base) ->
         ok = file:del_dir_r(filename:join(Base, "_build")),
         ?assertMatch({error, _, 1}, ides_cli:run([Base]))
-    after
-        cleanup(Base)
-    end.
+    end).
 
 missing_project_test() ->
     ?assertMatch({error, _, 1}, ides_cli:run(["/nonexistent/project/path"])).
